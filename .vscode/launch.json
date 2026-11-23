@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    
+    
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug volets",
+      "cargo": { "args": ["build", "--bin=volets"] },
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}

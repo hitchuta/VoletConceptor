@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Volets
+Comment=Chiffrage et débit de volets bois
+Exec=volets
+Icon=volets
+Categories=Utility;
+Terminal=false
