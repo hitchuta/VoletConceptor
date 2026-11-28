@@ -1,4 +1,6 @@
 mod app;
+mod calc;
+mod prefs;
 mod model;
 mod pages;
 mod view;

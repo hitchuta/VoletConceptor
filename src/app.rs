@@ -1,6 +1,9 @@
+use crate::calc;
 use crate::model::*;
+use crate::prefs::Preferences;
 use crate::{pages, view};
 use eframe::egui;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -26,11 +29,17 @@ struct Assistant {
 
 pub struct App {
     projet: Option<Projet>,
+    prefs: Preferences,
     chemin: Option<PathBuf>,
     selection: Selection,
     assistant: Option<Assistant>,
+    /// (index du sous-ensemble, index du vantail) des vantaux ouverts
+    ouverts: HashSet<(usize, usize)>,
+    /// abscisse (mm) du détail de la vue de dessus
+    detail_x: Option<f32>,
     afficher_cotes: bool,
     afficher_apropos: bool,
+    afficher_prefs: bool,
     statut: String,
 }
 
@@ -38,11 +47,15 @@ impl Default for App {
     fn default() -> Self {
         Self {
             projet: None,
+            prefs: Preferences::charger(),
             chemin: None,
             selection: Selection::Projet,
             assistant: None,
+            ouverts: HashSet::new(),
+            detail_x: None,
             afficher_cotes: true,
             afficher_apropos: false,
+            afficher_prefs: false,
             statut: "Fichier > Nouveau projet pour commencer.".into(),
         }
     }
@@ -88,6 +101,10 @@ impl App {
                     self.statut = format!("Ouvert : {}", chemin.display());
                     self.chemin = Some(chemin);
                     self.selection = Selection::Projet;
+                    {
+            self.ouverts.clear();
+            self.detail_x = None;
+        }
                 }
                 Err(e) => self.statut = format!("Erreur d'ouverture : {e}"),
             }
@@ -100,6 +117,10 @@ impl App {
                 self.projet = Some(Projet::default());
                 self.chemin = None;
                 self.selection = Selection::Projet;
+                {
+            self.ouverts.clear();
+            self.detail_x = None;
+        }
                 self.statut = "Nouveau projet créé.".into();
             }
             Action::Ouvrir => self.ouvrir(),
@@ -123,6 +144,10 @@ impl App {
                         p.sous_ensembles.remove(i);
                     }
                     self.selection = Selection::Projet;
+                    {
+            self.ouverts.clear();
+            self.detail_x = None;
+        }
                 }
             }
             Action::Quitter => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -169,6 +194,11 @@ impl eframe::App for App {
                         action = Some(Action::SupprimerSous);
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if ui.button("Préférences…").clicked() {
+                        self.afficher_prefs = true;
+                        ui.close_menu();
+                    }
                 });
                 ui.menu_button("Vue", |ui| {
                     ui.checkbox(&mut self.afficher_cotes, "Afficher les cotes");
@@ -211,6 +241,7 @@ impl eframe::App for App {
                                     .clicked()
                                 {
                                     self.selection = Selection::Sous(i);
+                                    self.detail_x = None;
                                 }
                             }
                         });
@@ -224,7 +255,7 @@ impl eframe::App for App {
 
         // --- Propriétés (droite) ---
         egui::SidePanel::right("proprietes")
-            .default_width(340.0)
+            .default_width(380.0)
             .show(ctx, |ui| {
                 ui.heading("Propriétés");
                 ui.separator();
@@ -241,30 +272,51 @@ impl eframe::App for App {
                                 ui.label("Adresse");
                                 ui.text_edit_singleline(&mut p.adresse);
                                 ui.end_row();
-                                ui.label("Taux horaire HT");
-                                ui.add(egui::DragValue::new(&mut p.taux_horaire).range(0.0..=500.0).suffix(" €/h"));
-                                ui.end_row();
                             });
                             ui.separator();
+                            let t = p.totaux(&self.prefs);
                             egui::Grid::new("synthese_projet").num_columns(2).show(ui, |ui| {
                                 ui.label("Sous-ensembles");
                                 ui.label(p.sous_ensembles.len().to_string());
                                 ui.end_row();
-                                ui.label("Coût des achats");
-                                ui.label(format!("{:.2} €", p.cout_achats()));
+                                ui.label("Bois à commander");
+                                ui.label(format!("{:.3} m³", t.volume_commande_m3));
                                 ui.end_row();
-                                ui.label("Coût total HT");
-                                ui.label(format!("{:.2} €", p.cout_total_ht()));
+                                ui.label("Poids des volets");
+                                ui.label(format!("{:.1} kg", t.poids_kg));
+                                ui.end_row();
+                                ui.label("Prix d'achat");
+                                ui.label(format!("{:.2} €", t.achats));
+                                ui.end_row();
+                                ui.label("Coût main-d'œuvre");
+                                ui.label(format!("{:.2} €", t.main_oeuvre));
+                                ui.end_row();
+                                ui.label("Prix de vente fourniture");
+                                ui.label(format!("{:.2} €", t.vente_fourniture));
+                                ui.end_row();
+                                ui.label("Pose (à part)");
+                                ui.label(format!("{:.2} €", t.pose));
+                                ui.end_row();
+                                ui.label("Bénéfice total");
+                                ui.label(format!("{:.2} €", t.benefice));
                                 ui.end_row();
                             });
                         }
                         Selection::Sous(i) => {
-                            let taux = p.taux_horaire;
                             if let Some(se) = p.sous_ensembles.get_mut(i) {
+                                let c = calc::calculer(se, &self.prefs);
+                                if let Some(err) = &c.erreur {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                                } else {
+                                    egui::CollapsingHeader::new("Résumé des coûts")
+                                        .default_open(true)
+                                        .show(ui, |ui| pages::resume_couts(ui, &c, &self.prefs));
+                                }
+                                ui.separator();
                                 for (n, titre) in pages::PAGES.iter().enumerate() {
                                     egui::CollapsingHeader::new(*titre)
                                         .default_open(true)
-                                        .show(ui, |ui| pages::page_ui(ui, n, se, taux));
+                                        .show(ui, |ui| pages::page_ui(ui, n, se, &self.prefs));
                                 }
                             }
                         }
@@ -274,9 +326,10 @@ impl eframe::App for App {
 
         // --- Vue centrale ---
         egui::CentralPanel::default().show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+            let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
             let painter = ui.painter_at(rect);
             let texte = ui.visuals().text_color();
+            let fond = ui.visuals().panel_fill;
             match &self.projet {
                 None => {
                     painter.text(
@@ -289,7 +342,37 @@ impl eframe::App for App {
                 }
                 Some(p) => match self.selection {
                     Selection::Sous(i) if i < p.sous_ensembles.len() => {
-                        view::dessiner(&painter, rect, &p.sous_ensembles[i], self.afficher_cotes, texte);
+                        let se = &p.sous_ensembles[i];
+                        let c = calc::calculer(se, &self.prefs);
+                        let ouverts: Vec<bool> = (0..c.vantaux.len())
+                            .map(|k| self.ouverts.contains(&(i, k)))
+                            .collect();
+                        let haut = egui::Rect::from_min_max(
+                            rect.min,
+                            egui::pos2(rect.max.x, rect.min.y + rect.height() * 0.62),
+                        );
+                        let bas = egui::Rect::from_min_max(egui::pos2(rect.min.x, haut.max.y), rect.max);
+                        let g = view::geometrie(haut, se, &c, &ouverts);
+                        let zones = view::face(&painter, &g, se, &c, &ouverts, self.afficher_cotes, texte);
+                        let bande = view::dessus(&painter, bas, &g, se, &c, &self.prefs, self.detail_x, texte, fond);
+                        painter.text(
+                            haut.min + egui::vec2(10.0, 4.0),
+                            egui::Align2::LEFT_TOP,
+                            "Vue de face (clic sur un vantail pour l'ouvrir / le fermer)",
+                            egui::FontId::proportional(13.0),
+                            texte,
+                        );
+                        if resp.clicked() {
+                            if let Some(pos) = resp.interact_pointer_pos() {
+                                if bande.contains(pos) {
+                                    self.detail_x = Some(((pos.x - g.ox) / g.echelle).clamp(0.0, se.largeur_mm));
+                                } else if let Some(k) = zones.iter().position(|r| r.contains(pos)) {
+                                    if !self.ouverts.remove(&(i, k)) {
+                                        self.ouverts.insert((i, k));
+                                    }
+                                }
+                            }
+                        }
                     }
                     _ => {
                         if p.sous_ensembles.is_empty() {
@@ -308,7 +391,9 @@ impl eframe::App for App {
                                     egui::pos2(rect.min.x + largeur * i as f32, rect.min.y),
                                     egui::vec2(largeur, rect.height()),
                                 );
-                                view::dessiner(&painter, zone, se, self.afficher_cotes, texte);
+                                let c = calc::calculer(se, &self.prefs);
+                                let g = view::geometrie(zone, se, &c, &[]);
+                                view::face(&painter, &g, se, &c, &[], self.afficher_cotes, texte);
                                 painter.text(
                                     zone.center_top() + egui::vec2(0.0, 10.0),
                                     egui::Align2::CENTER_TOP,
@@ -326,7 +411,6 @@ impl eframe::App for App {
         // --- Assistant de création (popup en 6 pages) ---
         let mut fin: Option<bool> = None;
         if let Some(a) = &mut self.assistant {
-            let taux = self.projet.as_ref().map(|p| p.taux_horaire).unwrap_or(55.0);
             egui::Window::new("Nouveau sous-ensemble")
                 .collapsible(false)
                 .resizable(false)
@@ -339,7 +423,7 @@ impl eframe::App for App {
                         pages::PAGES[a.page]
                     ));
                     ui.separator();
-                    pages::page_ui(ui, a.page, &mut a.brouillon, taux);
+                    pages::page_ui(ui, a.page, &mut a.brouillon, &self.prefs);
                     ui.separator();
                     ui.horizontal(|ui| {
                         if ui.add_enabled(a.page > 0, egui::Button::new("< Précédent")).clicked() {
@@ -369,11 +453,41 @@ impl eframe::App for App {
             }
         }
 
+        // --- Préférences ---
+        if self.afficher_prefs {
+            let mut ouvert = true;
+            egui::Window::new("Préférences")
+                .open(&mut ouvert)
+                .default_width(460.0)
+                .default_height(560.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(ui.available_height() - 40.0)
+                        .show(ui, |ui| pages::prefs_ui(ui, &mut self.prefs));
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Enregistrer").clicked() {
+                            match self.prefs.sauver() {
+                                Ok(c) => self.statut = format!("Préférences enregistrées : {}", c.display()),
+                                Err(e) => self.statut = format!("Erreur d'enregistrement des préférences : {e}"),
+                            }
+                        }
+                        if ui.button("Recharger").clicked() {
+                            self.prefs = Preferences::charger();
+                        }
+                        if ui.button("Valeurs par défaut").clicked() {
+                            self.prefs = Preferences::default();
+                        }
+                    });
+                });
+            self.afficher_prefs = ouvert;
+        }
+
         // --- À propos ---
         egui::Window::new("À propos")
             .open(&mut self.afficher_apropos)
             .show(ctx, |ui| {
-                ui.label("Volets 0.1 : chiffrage et débit de volets bois.");
+                ui.label("Volets 0.3 : chiffrage et débit de volets bois.");
             });
 
         if let Some(a) = action {

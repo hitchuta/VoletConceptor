@@ -24,7 +24,16 @@ cargo test
 
 ## Structure
 
-- `src/model.rs` : Projet, SousEnsemble, estimation (prix provisoires à calibrer)
+- `src/model.rs` : Projet, SousEnsemble (+ surcharges des préférences)
+- `src/prefs.rs` : préférences (JSON dans `~/.config/volets/preferences.json`) et base des bois
+- `src/calc.rs` : vantaux, lames, débit, volumes, poids, temps, coûts
 - `src/pages.rs` : les 6 pages de saisie (assistant + panneau de propriétés)
-- `src/view.rs` : dessin des volets
+- `src/view.rs` : vue de face (clic = ouvrir un vantail) et vue de dessus alignée
 - `src/app.rs` : fenêtre, menus, panneaux, sauvegarde/chargement (JSON, extension `.volets`)
+
+## Notes de calcul (v0.3)
+
+- Provençaux : deux couches croisées (lames verticales à l'extérieur, horizontales à l'intérieur), chacune de la moitié de l'épaisseur du volet.
+- Volets à lames (clef) : profil toupie rainure + languette 6 mm, chanfreins 45°, largeur de lame = visible + languette double.
+- La pose n'est pas comprise dans le prix du volet (ligne séparée).
+- Les préférences sont dans `~/.config/volets/preferences.json` ; après une mise à jour, utiliser « Valeurs par défaut » puis « Enregistrer » pour récupérer les nouveaux prix.
