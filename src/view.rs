@@ -37,31 +37,64 @@ impl Geo {
 }
 
 pub fn geometrie(zone: Rect, se: &SousEnsemble, calc: &Calcul, ouverts: &[bool]) -> Geo {
-    let (mut eg, mut ed) = (0.0f32, 0.0f32);
+    // 60 mm de marge de chaque côté (arrêts, gonds), plus l'ouverture des vantaux
+    let (mut eg, mut ed) = (60.0f32, 60.0f32);
     for (k, v) in calc.vantaux.iter().enumerate() {
         if ouverts.get(k).copied().unwrap_or(false) {
             if v.charniere_gauche {
-                eg = eg.max(v.largeur_mm * 0.5);
+                eg = eg.max(v.largeur_mm * 0.5 + 20.0);
             } else {
-                ed = ed.max(v.largeur_mm * 0.5);
+                ed = ed.max(v.largeur_mm * 0.5 + 20.0);
             }
         }
     }
-    let marge = 30.0;
     let w_tot = se.largeur_mm.max(1.0) + eg + ed;
-    let echelle = ((zone.width() - 2.0 * marge) / w_tot)
-        .min((zone.height() - 2.0 * marge - 20.0) / (se.hauteur_mm.max(1.0) * 1.08))
+    let dispo_h = (zone.height() - 36.0 - 70.0).max(50.0);
+    let echelle = ((zone.width() - 80.0) / w_tot)
+        .min(dispo_h / (se.hauteur_mm.max(1.0) * 1.08))
         .max(0.01);
+    let y_c = zone.min.y + 36.0 + dispo_h / 2.0;
     Geo {
         ox: zone.center().x - w_tot * echelle / 2.0 + eg * echelle,
-        oy: zone.center().y + se.hauteur_mm * echelle / 2.0,
+        oy: y_c + se.hauteur_mm * echelle / 2.0,
         echelle,
     }
 }
 
-/// Dessine la vue de face ; renvoie le rectangle écran de chaque vantail (pour le clic).
+fn cote_h(painter: &Painter, x0: f32, x1: f32, y: f32, txt: &str, col: Color32) {
+    let st = Stroke::new(1.0_f32, col);
+    painter.line_segment([pos2(x0, y), pos2(x1, y)], st);
+    painter.line_segment([pos2(x0, y - 4.0), pos2(x0, y + 4.0)], st);
+    painter.line_segment([pos2(x1, y - 4.0), pos2(x1, y + 4.0)], st);
+    painter.text(
+        pos2((x0 + x1) / 2.0, y + 4.0),
+        egui::Align2::CENTER_TOP,
+        txt,
+        egui::FontId::proportional(12.0),
+        col,
+    );
+}
+
+fn cote_v(painter: &Painter, x: f32, y0: f32, y1: f32, txt: &str, col: Color32) {
+    let st = Stroke::new(1.0_f32, col);
+    painter.line_segment([pos2(x, y0), pos2(x, y1)], st);
+    painter.line_segment([pos2(x - 4.0, y0), pos2(x + 4.0, y0)], st);
+    painter.line_segment([pos2(x - 4.0, y1), pos2(x + 4.0, y1)], st);
+    painter.text(
+        pos2(x - 5.0, (y0 + y1) / 2.0),
+        egui::Align2::RIGHT_CENTER,
+        txt,
+        egui::FontId::proportional(12.0),
+        col,
+    );
+}
+
+/// Dessine la vue de face avec la quincaillerie et les cotes finales ;
+/// renvoie le rectangle écran de chaque vantail (pour le clic).
+#[allow(clippy::too_many_arguments)]
 pub fn face(
     painter: &Painter,
+    zone: Rect,
     g: &Geo,
     se: &SousEnsemble,
     calc: &Calcul,
@@ -80,6 +113,8 @@ pub fn face(
     let bois = couleur_bois(se.essence);
     let trait_fonce = Stroke::new(1.5_f32, Color32::from_rgb(70, 45, 25));
     let fin = Stroke::new(1.0_f32, Color32::from_rgb(70, 45, 25));
+    let metal = Color32::from_gray(35);
+    let orange = Color32::from_rgb(210, 120, 30);
 
     // Tableau (ouverture dans le mur)
     let mut tab = vec![g.pt(0.0, 0.0)];
@@ -89,6 +124,14 @@ pub fn face(
     }
     tab.push(g.pt(w, 0.0));
     painter.add(Shape::convex_polygon(tab, Color32::from_gray(55), Stroke::new(2.0_f32, Color32::GRAY)));
+
+    painter.text(
+        zone.min + egui::vec2(10.0, 4.0),
+        egui::Align2::LEFT_TOP,
+        "Vue de face (clic sur un vantail pour l'ouvrir / le fermer)",
+        egui::FontId::proportional(13.0),
+        texte,
+    );
 
     if let Some(err) = &calc.erreur {
         painter.text(
@@ -102,15 +145,28 @@ pub fn face(
     }
 
     let jeu = calc.jeu_exterieur;
+    let emb = calc.emboiture_mm;
+    let n = calc.vantaux.len();
+    let nbg = calc.nb_gonds_par_vantail as usize;
+    let hauteurs: Vec<f32> = (0..nbg)
+        .map(|i| if nbg <= 1 { 0.5 } else { 0.12 + 0.76 * i as f32 / (nbg - 1) as f32 })
+        .collect();
+    let rayon = (7.0 * g.echelle).max(2.5);
     let mut zones = Vec::new();
+
     for (k, v) in calc.vantaux.iter().enumerate() {
         let x0 = v.x0_mm;
         let x1 = v.x0_mm + v.largeur_mm;
         let top = |x: f32| (haut(x) - jeu).max(jeu + 1.0);
+        let rail = |x: f32| (top(x) - emb).max(jeu + 1.0);
         let ouvert = ouverts.get(k).copied().unwrap_or(false);
+        let xh = if v.charniere_gauche { x0 } else { x1 };
+        let d = if v.charniere_gauche { 1.0 } else { -1.0 };
+        let jamb = if v.charniere_gauche { 0.0 } else { w };
+        let len = (v.largeur_mm * 0.45).min(500.0);
+        let cote_arret = if v.charniere_gauche { k } else { n - 1 - k };
 
         if !ouvert {
-            // face extérieure : lames verticales (clef et provençaux)
             let mut pts = vec![g.pt(x0, jeu)];
             for i in 0..=12 {
                 let x = x0 + (x1 - x0) * i as f32 / 12.0;
@@ -118,6 +174,7 @@ pub fn face(
             }
             pts.push(g.pt(x1, jeu));
             painter.add(Shape::convex_polygon(pts, bois, trait_fonce));
+            // lames verticales (arrêtées sous la lame d'emboîture)
             let mut cum = 0.0;
             for (i, l) in v.lames.iter().enumerate() {
                 cum += l;
@@ -125,13 +182,45 @@ pub fn face(
                     break;
                 }
                 let x = x0 + cum;
-                painter.line_segment([g.pt(x, jeu), g.pt(x, top(x))], fin);
+                let yh = if emb > 0.0 { rail(x) } else { top(x) };
+                painter.line_segment([g.pt(x, jeu), g.pt(x, yh)], fin);
+            }
+            if emb > 0.0 {
+                let ligne: Vec<Pos2> = (0..=12)
+                    .map(|i| {
+                        let x = x0 + (x1 - x0) * i as f32 / 12.0;
+                        g.pt(x, rail(x))
+                    })
+                    .collect();
+                painter.add(Shape::line(ligne, trait_fonce));
+            }
+            // pentures et gonds
+            for f in &hauteurs {
+                let y = (jeu + f * calc.hauteur_vantail).min(top(xh) - 40.0).max(jeu + 20.0);
+                if se.pentures {
+                    let pts = vec![
+                        g.pt(xh, y - 30.0),
+                        g.pt(xh + d * len, y - 12.0),
+                        g.pt(xh + d * len, y + 12.0),
+                        g.pt(xh, y + 30.0),
+                    ];
+                    painter.add(Shape::convex_polygon(pts, metal, Stroke::NONE));
+                }
+                painter.circle_filled(g.pt(jamb, y), rayon, metal);
             }
             zones.push(Rect::from_two_pos(g.pt(x0, jeu), g.pt(x1, top((x0 + x1) / 2.0))));
+            if cotes {
+                painter.text(
+                    g.pt((x0 + x1) / 2.0, jeu + calc.hauteur_vantail * 0.35),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{:.0} x {:.0}", v.largeur_mm, calc.hauteur_vantail),
+                    egui::FontId::proportional(12.0),
+                    Color32::from_rgb(40, 25, 10),
+                );
+            }
         } else {
             // Vantail ouvert : charnière côté tableau, bord libre projeté vers l'extérieur
-            let xh = if v.charniere_gauche { x0 } else { x1 };
-            let sens = if v.charniere_gauche { -1.0 } else { 1.0 };
+            let sens = -d;
             let xf = xh + sens * v.largeur_mm * 0.5;
             let yt_h = top(xh);
             let ymid = (jeu + yt_h) / 2.0;
@@ -143,6 +232,7 @@ pub fn face(
                 let yt = yt_h + (yt_f - yt_h) * u;
                 g.pt(x, yb + (yt - yb) * t)
             };
+            let hv = (yt_h - jeu).max(1.0);
             let interieur = assombrir(bois, 0.82);
             let pts = vec![pnt(0.0, 0.0), pnt(0.0, 1.0), pnt(1.0, 1.0), pnt(1.0, 0.0)];
             painter.add(Shape::convex_polygon(pts.clone(), interieur, trait_fonce));
@@ -158,6 +248,7 @@ pub fn face(
                     painter.line_segment([pnt(0.0, t), pnt(1.0, t)], fin);
                 }
             } else {
+                let t_rail = if emb > 0.0 { 1.0 - emb / hv } else { 1.0 };
                 for (i, l) in v.lames.iter().enumerate() {
                     cum += l;
                     if i + 1 == v.lames.len() {
@@ -165,43 +256,96 @@ pub fn face(
                     }
                     let f = cum / v.largeur_mm;
                     let u = if v.charniere_gauche { f } else { 1.0 - f };
-                    painter.line_segment([pnt(u, 0.0), pnt(u, 1.0)], fin);
+                    painter.line_segment([pnt(u, 0.0), pnt(u, t_rail)], fin);
+                }
+                if emb > 0.0 {
+                    painter.line_segment([pnt(0.0, t_rail), pnt(1.0, t_rail)], trait_fonce);
                 }
             }
-            if se.emboiture && !calc.provencal {
-                let band = Color32::from_rgb(120, 80, 45);
-                let emb = calc
-                    .pieces
-                    .iter()
-                    .find(|p| p.libelle.contains("emboîtures"))
-                    .map(|p| p.largeur_fini)
-                    .unwrap_or(80.0);
-                let et = emb / calc.hauteur_vantail;
-                let quad = |t0: f32, t1: f32| vec![pnt(0.0, t0), pnt(0.0, t1), pnt(1.0, t1), pnt(1.0, t0)];
-                painter.add(Shape::convex_polygon(quad(0.0, et), band, fin));
-                painter.add(Shape::convex_polygon(quad(1.0 - et, 1.0), band, fin));
+            for f in &hauteurs {
+                let y = (jeu + f * calc.hauteur_vantail).min(yt_h - 40.0).max(jeu + 20.0);
+                let t = (y - jeu) / hv;
+                if se.pentures {
+                    let u = len / v.largeur_mm;
+                    let pts = vec![
+                        pnt(0.0, t - 30.0 / hv),
+                        pnt(u, t - 12.0 / hv),
+                        pnt(u, t + 12.0 / hv),
+                        pnt(0.0, t + 30.0 / hv),
+                    ];
+                    painter.add(Shape::convex_polygon(pts, metal, Stroke::NONE));
+                }
+                painter.circle_filled(g.pt(jamb, y), rayon, metal);
             }
             zones.push(Rect::from_points(&pts));
+        }
+
+        // arrêt (côté charnière, contre le mur)
+        if se.arret {
+            let xa = if v.charniere_gauche { -40.0 } else { w + 40.0 };
+            let ya = 250.0 + 90.0 * cote_arret as f32;
+            painter.rect_filled(Rect::from_two_pos(g.pt(xa - 9.0, ya), g.pt(xa + 9.0, ya + 60.0)), 1.0, orange);
+        }
+    }
+
+    // battement entre les vantaux fermés
+    if se.vantaux.battement() {
+        for k in 0..n.saturating_sub(1) {
+            let (o1, o2) = (
+                ouverts.get(k).copied().unwrap_or(false),
+                ouverts.get(k + 1).copied().unwrap_or(false),
+            );
+            if o1 || o2 {
+                continue;
+            }
+            let fa = calc.vantaux[k].x0_mm + calc.vantaux[k].largeur_mm;
+            let fb = calc.vantaux[k + 1].x0_mm;
+            let xj = (fa + fb) / 2.0;
+            let yh = (haut(xj) - jeu).max(jeu + 1.0);
+            if calc.rapporte {
+                let cj = calc.largeur_couvre_joint;
+                painter.add(Shape::convex_polygon(
+                    vec![
+                        g.pt(xj - cj / 2.0, jeu),
+                        g.pt(xj - cj / 2.0, yh),
+                        g.pt(xj + cj / 2.0, yh),
+                        g.pt(xj + cj / 2.0, jeu),
+                    ],
+                    assombrir(bois, 1.08),
+                    trait_fonce,
+                ));
+            }
+            painter.rect_filled(
+                Rect::from_two_pos(g.pt(xj - 4.0, jeu + 30.0), g.pt(xj + 4.0, yh - 30.0)),
+                0.0,
+                Color32::from_gray(150),
+            );
         }
     }
 
     if cotes {
-        let f = egui::FontId::proportional(14.0);
-        painter.text(
-            g.pt(w / 2.0, 0.0) + egui::vec2(0.0, 8.0),
-            egui::Align2::CENTER_TOP,
-            format!("{:.0} mm", se.largeur_mm),
-            f.clone(),
-            texte,
-        );
-        painter.text(
-            g.pt(0.0, h / 2.0) - egui::vec2(8.0, 0.0),
-            egui::Align2::RIGHT_CENTER,
-            format!("{:.0} mm", se.hauteur_mm),
-            f,
-            texte,
-        );
+        let y_bas = g.pt(0.0, 0.0).y;
+        let x_gauche = g.pt(0.0, 0.0).x;
+        for v in &calc.vantaux {
+            cote_h(
+                painter,
+                g.pt(v.x0_mm, 0.0).x,
+                g.pt(v.x0_mm + v.largeur_mm, 0.0).x,
+                y_bas + 16.0,
+                &format!("{:.0}", v.largeur_mm),
+                texte,
+            );
+        }
+        cote_h(painter, x_gauche, g.pt(w, 0.0).x, y_bas + 36.0, &format!("{:.0} mm", se.largeur_mm), texte);
+        cote_v(painter, x_gauche - 26.0, y_bas, g.pt(0.0, h).y, &format!("{:.0} mm", se.hauteur_mm), texte);
     }
+    painter.text(
+        pos2(zone.min.x + 10.0, zone.max.y - 4.0),
+        egui::Align2::LEFT_BOTTOM,
+        "Gonds : ronds noirs | pentures : bandes noires | arrêts : orange | battement : barre grise",
+        egui::FontId::proportional(11.0),
+        texte,
+    );
     zones
 }
 
@@ -347,7 +491,9 @@ fn coupe(
     let h = e / 2.0;
     let tl = p.epaisseur_languette_mm.min(e / 2.0);
     let lg = p.languette_mm;
-    let dg = lg + calc.jeu_entre_lames;
+    // la rainure a la profondeur de la languette ; le jeu vient de l'écart entre les lames
+    let dg = lg;
+    let gj = calc.jeu_entre_lames;
     let c = p.chanfrein_mm.min(e / 2.0 - 0.5).max(0.0);
 
     // jambages du tableau
@@ -357,71 +503,71 @@ fn coupe(
 
     let n = calc.vantaux.len();
     for (k, v) in calc.vantaux.iter().enumerate() {
-        // positions des lames verticales
+        // cellules (pas) puis corps de lame : on retire la moitié du jeu à chaque joint
         let mut segs = Vec::new();
         let mut xs = v.x0_mm;
-        for l in &v.lames {
-            segs.push((xs, xs + l));
+        let nb = v.lames.len();
+        for (i, l) in v.lames.iter().enumerate() {
+            let bl = xs + if i > 0 { gj / 2.0 } else { 0.0 };
+            let br = xs + l - if i + 1 < nb { gj / 2.0 } else { 0.0 };
+            segs.push((bl, br));
             xs += l;
         }
-        let nb = segs.len();
         if calc.provencal {
             // couche extérieure : lames verticales, languettes vers l'extérieur du volet
             let dir = if v.charniere_gauche { -1.0 } else { 1.0 };
-            for (i, (xl, xr)) in segs.iter().enumerate() {
-                cp.plein(*xl, *xr, 0.0, h);
-                let _ = i;
+            let (t0, t1) = (h / 2.0 - tl / 2.0, h / 2.0 + tl / 2.0);
+            for (bl, br) in &segs {
+                cp.plein(*bl, *br, 0.0, h);
             }
-            for (i, (xl, xr)) in segs.iter().enumerate() {
-                let (bg, bd) = (i == 0, i + 1 == nb);
-                // rainure
-                if dir >= 0.0 && !bg {
-                    cp.vide(*xl, xl + dg, h / 2.0 - tl / 2.0, h / 2.0 + tl / 2.0);
+            for (i, (bl, br)) in segs.iter().enumerate() {
+                if dir >= 0.0 && i > 0 {
+                    cp.vide(*bl, bl + dg, t0, t1);
                 }
-                if dir < 0.0 && !bd {
-                    cp.vide(xr - dg, *xr, h / 2.0 - tl / 2.0, h / 2.0 + tl / 2.0);
+                if dir < 0.0 && i + 1 < nb {
+                    cp.vide(br - dg, *br, t0, t1);
                 }
             }
-            for (i, (xl, xr)) in segs.iter().enumerate() {
+            for (i, (bl, br)) in segs.iter().enumerate() {
                 let (bg, bd) = (i == 0, i + 1 == nb);
                 if dir >= 0.0 && !bd {
-                    cp.plein(*xr, xr + lg, h / 2.0 - tl / 2.0, h / 2.0 + tl / 2.0);
+                    cp.plein(*br, br + lg, t0, t1);
                 }
                 if dir < 0.0 && !bg {
-                    cp.plein(xl - lg, *xl, h / 2.0 - tl / 2.0, h / 2.0 + tl / 2.0);
+                    cp.plein(bl - lg, *bl, t0, t1);
                 }
-                cp.contour(&contour_simple(*xl, *xr, h, dg, lg, tl, dir, bg, bd));
+                cp.contour(&contour_simple(*bl, *br, h, dg, lg, tl, dir, bg, bd));
             }
             // couche intérieure : lames horizontales vues en coupe
             cp.plein(v.x0_mm, v.x0_mm + v.largeur_mm, h, e);
         } else {
-            for (xl, xr) in &segs {
-                cp.plein(*xl, *xr, 0.0, e);
+            for (bl, br) in &segs {
+                cp.plein(*bl, *br, 0.0, e);
             }
             // chanfreins et rainures
-            for (i, (xl, xr)) in segs.iter().enumerate() {
+            for (i, (bl, br)) in segs.iter().enumerate() {
                 let (bg, bd) = (i == 0, i + 1 == nb);
                 if !bd {
-                    cp.triangle_vide((*xr, 0.0), (xr - c, 0.0), (*xr, c));
-                    cp.triangle_vide((*xr, e), (xr - c, e), (*xr, e - c));
-                    cp.vide(xr - dg, *xr, h, h + tl);
+                    cp.triangle_vide((*br, 0.0), (br - c, 0.0), (*br, c));
+                    cp.triangle_vide((*br, e), (br - c, e), (*br, e - c));
+                    cp.vide(br - dg, *br, h, h + tl);
                 }
                 if !bg {
-                    cp.triangle_vide((*xl, 0.0), (xl + c, 0.0), (*xl, c));
-                    cp.triangle_vide((*xl, e), (xl + c, e), (*xl, e - c));
-                    cp.vide(*xl, xl + dg, h - tl, h);
+                    cp.triangle_vide((*bl, 0.0), (bl + c, 0.0), (*bl, c));
+                    cp.triangle_vide((*bl, e), (bl + c, e), (*bl, e - c));
+                    cp.vide(*bl, bl + dg, h - tl, h);
                 }
             }
             // languettes puis contours
-            for (i, (xl, xr)) in segs.iter().enumerate() {
+            for (i, (bl, br)) in segs.iter().enumerate() {
                 let (bg, bd) = (i == 0, i + 1 == nb);
                 if !bd {
-                    cp.plein(*xr, xr + lg, h - tl, h);
+                    cp.plein(*br, br + lg, h - tl, h);
                 }
                 if !bg {
-                    cp.plein(xl - lg, *xl, h, h + tl);
+                    cp.plein(bl - lg, *bl, h, h + tl);
                 }
-                cp.contour(&contour_clef(*xl, *xr, e, c, dg, lg, tl, bg, bd));
+                cp.contour(&contour_clef(*bl, *br, e, c, dg, lg, tl, bg, bd));
             }
         }
 
@@ -443,9 +589,8 @@ fn coupe(
     }
 }
 
-/// Zone du bas : coupe à l'échelle réelle alignée sur la vue de face, puis
-/// détail agrandi autour de `detail_x` (mm). Renvoie le rectangle de la bande
-/// alignée (pour choisir le point du détail au clic).
+/// Vue de dessus : coupe horizontale globale, zoomée (x1, x2 ou x3 par rapport à
+/// la vue de face, dans la limite de la largeur disponible), proportions réelles.
 #[allow(clippy::too_many_arguments)]
 pub fn dessus(
     painter: &Painter,
@@ -454,75 +599,43 @@ pub fn dessus(
     se: &SousEnsemble,
     calc: &Calcul,
     p: &Preferences,
-    detail_x: Option<f32>,
+    zoom: f32,
     texte: Color32,
     fond: Color32,
-) -> Rect {
+) {
+    if calc.erreur.is_some() {
+        return;
+    }
+    let w = se.largeur_mm;
+    let s_max = (zone.width() - 80.0) / (w + 60.0);
+    let s = (g.echelle * zoom.max(1.0)).min(s_max).max(0.01);
     painter.text(
         zone.min + egui::vec2(10.0, 4.0),
         egui::Align2::LEFT_TOP,
-        "Vue de dessus, échelle réelle (extérieur en bas) : clic pour choisir le détail",
+        format!("Vue de dessus (extérieur en bas), zoom x{:.1} par rapport à la vue de face", s / g.echelle),
         egui::FontId::proportional(13.0),
         texte,
     );
-    let e_px = se.epaisseur_mm * g.echelle;
-    let yc = zone.min.y + 30.0 + e_px / 2.0 + 6.0;
-    let bande = Rect::from_min_max(
-        pos2(zone.min.x, yc - e_px / 2.0 - 12.0),
-        pos2(zone.max.x, yc + e_px / 2.0 + 12.0),
-    );
-    if calc.erreur.is_some() {
-        return bande;
-    }
-    coupe(painter, g.ox, yc, g.echelle, se, calc, p, fond);
+    // le tableau reste centré sur le même axe que la vue de face
+    let centre_x = g.ox + w * g.echelle / 2.0;
+    let ox = centre_x - w * s / 2.0;
+    let e_px = se.epaisseur_mm * s;
+    let yc = zone.min.y + 38.0 + e_px / 2.0;
+    coupe(painter, ox, yc, s, se, calc, p, fond);
 
-    // point du détail : par défaut le premier joint entre lames
-    let w = se.largeur_mm;
-    let x_det = detail_x.unwrap_or_else(|| {
-        calc.vantaux
-            .first()
-            .map(|v| v.x0_mm + v.lames.first().copied().unwrap_or(0.0))
-            .unwrap_or(w / 2.0)
-    });
-    let x_det = x_det.clamp(0.0, w);
-    painter.line_segment(
-        [
-            pos2(g.ox + x_det * g.echelle, bande.min.y + 4.0),
-            pos2(g.ox + x_det * g.echelle, bande.max.y - 4.0),
-        ],
-        Stroke::new(1.0_f32, Color32::LIGHT_RED),
-    );
-
-    // détail agrandi
-    let hauteur_dispo = zone.max.y - bande.max.y - 34.0;
-    if hauteur_dispo > 60.0 {
-        let largeur_box = (zone.width() - 40.0).min(420.0);
-        let boite = Rect::from_center_size(
-            pos2(zone.center().x, bande.max.y + 26.0 + hauteur_dispo / 2.0),
-            egui::vec2(largeur_box, hauteur_dispo),
-        );
-        let span_mm = 90.0;
-        let zoom = (boite.width() / span_mm).min(boite.height() * 0.8 / se.epaisseur_mm.max(1.0) / 1.5);
-        painter.rect_filled(boite, 2.0, fond);
-        painter.rect_stroke(boite, 2.0, Stroke::new(1.0_f32, Color32::GRAY));
-        painter.text(
-            boite.left_top() - egui::vec2(0.0, 2.0),
-            egui::Align2::LEFT_BOTTOM,
-            format!("Détail agrandi x{:.1} autour de x = {:.0} mm", zoom / g.echelle, x_det),
-            egui::FontId::proportional(13.0),
-            texte,
-        );
-        let sous = painter.with_clip_rect(boite.shrink(1.0));
-        coupe(
-            &sous,
-            boite.center().x - x_det * zoom,
-            boite.center().y,
-            zoom,
-            se,
-            calc,
-            p,
-            fond,
-        );
+    // cotes finales
+    let px = |x_mm: f32| ox + x_mm * s;
+    let y_bas = yc + e_px / 2.0 + 14.0;
+    for v in &calc.vantaux {
+        cote_h(painter, px(v.x0_mm), px(v.x0_mm + v.largeur_mm), y_bas, &format!("{:.0}", v.largeur_mm), texte);
     }
-    bande
+    cote_h(painter, px(0.0), px(w), y_bas + 22.0, &format!("{:.0} mm", w), texte);
+    cote_v(
+        painter,
+        px(-30.0) - 8.0,
+        yc + e_px / 2.0,
+        yc - e_px / 2.0,
+        &format!("{:.0}", se.epaisseur_mm),
+        texte,
+    );
 }

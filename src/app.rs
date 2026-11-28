@@ -35,8 +35,8 @@ pub struct App {
     assistant: Option<Assistant>,
     /// (index du sous-ensemble, index du vantail) des vantaux ouverts
     ouverts: HashSet<(usize, usize)>,
-    /// abscisse (mm) du détail de la vue de dessus
-    detail_x: Option<f32>,
+    /// zoom de la vue de dessus (1, 2 ou 3)
+    zoom_dessus: f32,
     afficher_cotes: bool,
     afficher_apropos: bool,
     afficher_prefs: bool,
@@ -52,7 +52,7 @@ impl Default for App {
             selection: Selection::Projet,
             assistant: None,
             ouverts: HashSet::new(),
-            detail_x: None,
+            zoom_dessus: 2.0,
             afficher_cotes: true,
             afficher_apropos: false,
             afficher_prefs: false,
@@ -103,7 +103,6 @@ impl App {
                     self.selection = Selection::Projet;
                     {
             self.ouverts.clear();
-            self.detail_x = None;
         }
                 }
                 Err(e) => self.statut = format!("Erreur d'ouverture : {e}"),
@@ -119,7 +118,6 @@ impl App {
                 self.selection = Selection::Projet;
                 {
             self.ouverts.clear();
-            self.detail_x = None;
         }
                 self.statut = "Nouveau projet créé.".into();
             }
@@ -146,7 +144,6 @@ impl App {
                     self.selection = Selection::Projet;
                     {
             self.ouverts.clear();
-            self.detail_x = None;
         }
                 }
             }
@@ -202,6 +199,11 @@ impl eframe::App for App {
                 });
                 ui.menu_button("Vue", |ui| {
                     ui.checkbox(&mut self.afficher_cotes, "Afficher les cotes");
+                    ui.separator();
+                    ui.label("Zoom de la vue de dessus");
+                    ui.radio_value(&mut self.zoom_dessus, 1.0, "x1 (aligné sur la vue de face)");
+                    ui.radio_value(&mut self.zoom_dessus, 2.0, "x2");
+                    ui.radio_value(&mut self.zoom_dessus, 3.0, "x3");
                 });
                 ui.menu_button("À propos", |ui| {
                     if ui.button("À propos de Volets").clicked() {
@@ -241,8 +243,7 @@ impl eframe::App for App {
                                     .clicked()
                                 {
                                     self.selection = Selection::Sous(i);
-                                    self.detail_x = None;
-                                }
+                                                        }
                             }
                         });
                         ui.add_space(8.0);
@@ -349,24 +350,15 @@ impl eframe::App for App {
                             .collect();
                         let haut = egui::Rect::from_min_max(
                             rect.min,
-                            egui::pos2(rect.max.x, rect.min.y + rect.height() * 0.62),
+                            egui::pos2(rect.max.x, rect.min.y + rect.height() * 0.6),
                         );
                         let bas = egui::Rect::from_min_max(egui::pos2(rect.min.x, haut.max.y), rect.max);
                         let g = view::geometrie(haut, se, &c, &ouverts);
-                        let zones = view::face(&painter, &g, se, &c, &ouverts, self.afficher_cotes, texte);
-                        let bande = view::dessus(&painter, bas, &g, se, &c, &self.prefs, self.detail_x, texte, fond);
-                        painter.text(
-                            haut.min + egui::vec2(10.0, 4.0),
-                            egui::Align2::LEFT_TOP,
-                            "Vue de face (clic sur un vantail pour l'ouvrir / le fermer)",
-                            egui::FontId::proportional(13.0),
-                            texte,
-                        );
+                        let zones = view::face(&painter, haut, &g, se, &c, &ouverts, self.afficher_cotes, texte);
+                        view::dessus(&painter, bas, &g, se, &c, &self.prefs, self.zoom_dessus, texte, fond);
                         if resp.clicked() {
                             if let Some(pos) = resp.interact_pointer_pos() {
-                                if bande.contains(pos) {
-                                    self.detail_x = Some(((pos.x - g.ox) / g.echelle).clamp(0.0, se.largeur_mm));
-                                } else if let Some(k) = zones.iter().position(|r| r.contains(pos)) {
+                                if let Some(k) = zones.iter().position(|r| r.contains(pos)) {
                                     if !self.ouverts.remove(&(i, k)) {
                                         self.ouverts.insert((i, k));
                                     }
@@ -393,7 +385,7 @@ impl eframe::App for App {
                                 );
                                 let c = calc::calculer(se, &self.prefs);
                                 let g = view::geometrie(zone, se, &c, &[]);
-                                view::face(&painter, &g, se, &c, &[], self.afficher_cotes, texte);
+                                view::face(&painter, zone, &g, se, &c, &[], self.afficher_cotes, texte);
                                 painter.text(
                                     zone.center_top() + egui::vec2(0.0, 10.0),
                                     egui::Align2::CENTER_TOP,
@@ -487,7 +479,7 @@ impl eframe::App for App {
         egui::Window::new("À propos")
             .open(&mut self.afficher_apropos)
             .show(ctx, |ui| {
-                ui.label("Volets 0.3 : chiffrage et débit de volets bois.");
+                ui.label("Volets 0.4 : chiffrage et débit de volets bois.");
             });
 
         if let Some(a) = action {

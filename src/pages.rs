@@ -189,7 +189,19 @@ fn resume(ui: &mut Ui, se: &SousEnsemble, p: &Preferences) {
         ligne(ui, "Tableau", format!("{:.0} x {:.0} x {:.0} mm", se.largeur_mm, se.hauteur_mm, se.epaisseur_mm));
         ligne(ui, "Vantaux", format!("{} de {:.1} mm", c.vantaux.len(), c.vantaux[0].largeur_mm));
         ligne(ui, "Lames (total)", format!("{} (largeur visible {:.0} mm)", c.nb_lames, c.largeur_lame));
-        ligne(ui, "Gonds / penture par vantail", c.nb_gonds_par_vantail.to_string());
+        ligne(ui, "Gonds", format!("{} ({} par vantail)", c.nb_gonds, c.nb_gonds_par_vantail));
+        ligne(ui, "Pentures", c.nb_pentures.to_string());
+        ligne(ui, "Arrêts", c.nb_arrets.to_string());
+        ligne(ui, "Espagnolettes", c.nb_espagnolettes.to_string());
+        ligne(ui, "Battements", c.nb_battements.to_string());
+        ligne(
+            ui,
+            "À peindre",
+            format!(
+                "{:.2} m² faces et chants (3 couches) + {:.2} m² languettes prépeintes (1 couche)",
+                c.surface_peinture_m2, c.surface_prepeint_m2
+            ),
+        );
         ligne(ui, "Humidité moyenne", format!("{:.1} %", c.humidite_moyenne));
         ligne(ui, "Dilatation d'une lame", format!("{:.2} mm", c.dilatation_mm));
         ligne(ui, "Jeu entre lames", format!("{:.2} mm", c.jeu_entre_lames));
@@ -289,14 +301,14 @@ pub fn prefs_ui(ui: &mut Ui, p: &mut Preferences) {
         champ(ui, "Ponçage", &mut p.temps_poncage_min_m2, "min/m²");
         champ(ui, "Clouage", &mut p.temps_clouage_min_m2, "min/m²");
         champ(ui, "Assemblage", &mut p.assemblage_min_lame, "min/lame");
-        champ(ui, "Peinture des languettes", &mut p.peinture_languette_min_lame, "min/lame");
+        champ(ui, "Languette d'about des lames (emboîture)", &mut p.temps_languette_emboiture_min, "min/vantail");
         champ(ui, "Pose", &mut p.pose_h_vantail, "h/vantail");
     });
     groupe(ui, "Marge", true, |ui| {
         champ(ui, "Marge sur fournitures (% du prix de vente)", &mut p.marge_fournitures_pct, "%");
     });
     groupe(ui, "Finition", true, |ui| {
-        ui.label("Couches de lasure / peinture");
+        ui.label("Couches de lasure / peinture sur les faces (hors Xyloprim)");
         ui.add(egui::DragValue::new(&mut p.couches_finition).range(0..=10));
         ui.end_row();
         champ(ui, "Rendement", &mut p.rendement_m2_litre, "m²/L");
@@ -315,7 +327,7 @@ pub fn prefs_ui(ui: &mut Ui, p: &mut Preferences) {
         champ(ui, "Taille languette double", &mut p.languette_double_mm, "mm");
         champ(ui, "Épaisseur languette", &mut p.epaisseur_languette_mm, "mm");
         champ(ui, "Jeu inter-lame", &mut p.jeu_inter_lame_mm, "mm");
-        champ(ui, "Largeur emboîture", &mut p.largeur_emboiture_mm, "mm");
+        champ(ui, "Hauteur visible de l'emboîture", &mut p.largeur_emboiture_mm, "mm");
         champ(ui, "Recouvrement mi-bois", &mut p.recouvrement_mi_bois_mm, "mm");
         champ(ui, "Largeur couvre-joint (rapporté)", &mut p.largeur_couvre_joint_mm, "mm");
         champ(ui, "Chanfrein des lames (clef)", &mut p.chanfrein_mm, "mm");

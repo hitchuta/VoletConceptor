@@ -37,3 +37,6 @@ cargo test
 - Volets à lames (clef) : profil toupie rainure + languette 6 mm, chanfreins 45°, largeur de lame = visible + languette double.
 - La pose n'est pas comprise dans le prix du volet (ligne séparée).
 - Les préférences sont dans `~/.config/volets/preferences.json` ; après une mise à jour, utiliser « Valeurs par défaut » puis « Enregistrer » pour récupérer les nouveaux prix.
+- Finition : faces et chants extérieurs en plusieurs couches après assemblage ; languettes et rainures des lames prépeintes avant assemblage en une couche ; Xyloprim (1 couche) pour le châtaignier et l'exotique ; pots de 1 / 2,5 / 5 L arrondis au volume minimal.
+- Jeu entre lames : la lame gonfle des deux côtés, le jeu d'un joint = dilatation d'une lame (au moins le jeu inter-lame des préférences) ; il est compris dans la largeur du vantail (cellule = lame visible + jeu).
+- Emboîture (volets à clef uniquement) : une lame horizontale rainurée en haut de chaque vantail ; les lames verticales sont raccourcies et portent une languette d'about (25 min par vantail par défaut).
