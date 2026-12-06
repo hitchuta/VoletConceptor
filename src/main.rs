@@ -1,5 +1,6 @@
 mod app;
 mod calc;
+mod climat;
 mod prefs;
 mod model;
 mod pages;

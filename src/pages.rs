@@ -77,7 +77,11 @@ pub fn page_ui(ui: &mut Ui, page: usize, se: &mut SousEnsemble, p: &Preferences)
                 ui.label("Nom");
                 ui.text_edit_singleline(&mut se.nom);
                 ui.end_row();
+                let avant = se.type_volet;
                 ligne_combo(ui, "Type de volet", &mut se.type_volet, TypeVolet::ALL, TypeVolet::label);
+                if avant != se.type_volet && (se.epaisseur_mm - p.epaisseur_defaut(avant)).abs() < 0.01 {
+                    se.epaisseur_mm = p.epaisseur_defaut(se.type_volet);
+                }
                 ligne_combo(ui, "Essence", &mut se.essence, Essence::ALL, Essence::label);
                 ui.label("Emboîtures");
                 ui.add_enabled(
@@ -85,8 +89,8 @@ pub fn page_ui(ui: &mut Ui, page: usize, se: &mut SousEnsemble, p: &Preferences)
                     egui::Checkbox::new(&mut se.emboiture, "avec emboîtures"),
                 );
                 ui.end_row();
-                ligne_combo(ui, "Saison de fabrication", &mut se.saison, Saison::ALL, Saison::label);
-                ligne_surcharge(ui, "Humidité du bois", &mut se.humidite_pct, p.humidite_defaut_pct, "%", 5.0..=30.0);
+                ligne_combo(ui, "Période de fabrication", &mut se.mois_fabrication, Mois::ALL, Mois::label);
+                ligne_surcharge(ui, "Humidité du bois mesurée", &mut se.humidite_pct, p.humidite_defaut_pct, "%", 5.0..=30.0);
             });
         }
         1 => {
@@ -190,20 +194,62 @@ fn resume(ui: &mut Ui, se: &SousEnsemble, p: &Preferences) {
         ligne(ui, "Vantaux", format!("{} de {:.1} mm", c.vantaux.len(), c.vantaux[0].largeur_mm));
         ligne(ui, "Lames (total)", format!("{} (largeur visible {:.0} mm)", c.nb_lames, c.largeur_lame));
         ligne(ui, "Gonds", format!("{} ({} par vantail)", c.nb_gonds, c.nb_gonds_par_vantail));
+        if c.provencal {
+            ligne(
+                ui,
+                "Pointes inox A2 (clous)",
+                format!(
+                    "{} pointes de {:.0} mm, {} boîte(s), {}",
+                    c.nb_clous,
+                    c.longueur_clou_mm,
+                    c.nb_boites_clous,
+                    euros(c.cout_clous)
+                ),
+            );
+        }
         ligne(ui, "Pentures", c.nb_pentures.to_string());
         ligne(ui, "Arrêts", c.nb_arrets.to_string());
         ligne(ui, "Espagnolettes", c.nb_espagnolettes.to_string());
         ligne(ui, "Battements", c.nb_battements.to_string());
         ligne(
             ui,
-            "À peindre",
+            "Surface à peindre, 1 couche",
             format!(
-                "{:.2} m² faces et chants (3 couches) + {:.2} m² languettes prépeintes (1 couche)",
-                c.surface_peinture_m2, c.surface_prepeint_m2
+                "{:.2} m² (2 faces + chants {:.2} + languettes {:.2})",
+                c.surface_une_couche_m2, c.surface_peinture_m2, c.surface_prepeint_m2
             ),
         );
-        ligne(ui, "Humidité moyenne", format!("{:.1} %", c.humidite_moyenne));
-        ligne(ui, "Dilatation d'une lame", format!("{:.2} mm", c.dilatation_mm));
+        ligne(
+            ui,
+            "Surface totale à peindre (cumul des couches)",
+            format!("{:.2} m²", c.surface_totale_peinture_m2),
+        );
+        ligne(
+            ui,
+            "Produit de finition nécessaire (avec rab)",
+            format!("{:.2} L", c.litres_finition),
+        );
+        if c.litres_xyloprim > 0.0 {
+            ligne(ui, "Xyloprim nécessaire (avec rab)", format!("{:.2} L", c.litres_xyloprim));
+        }
+        ligne(ui, "Humidité du bois à la fabrication", format!("{:.1} %", c.humidite_moyenne));
+        ligne(
+            ui,
+            "Humidité maximale en service",
+            format!("{:.1} % ({})", c.humidite_max, c.mois_humide),
+        );
+        ligne(
+            ui,
+            "Dilatation d'une lame",
+            format!("{:.2} mm pour {:.0} mm de large", c.dilatation_mm, c.largeur_lame),
+        );
+        ligne(
+            ui,
+            "Humidité minimale en service",
+            format!("{:.1} % ({})", c.humidite_min, c.mois_sec),
+        );
+        ligne(ui, "Retrait d'une lame (période sèche)", format!("{:.2} mm", c.retrait_mm));
+        ligne(ui, "Jeu entre lames en été (jeu + retrait)", format!("{:.2} mm", c.jeu_ete_mm));
         ligne(ui, "Jeu entre lames", format!("{:.2} mm", c.jeu_entre_lames));
         ligne(ui, "Bois brut (pièces)", format!("{:.4} m³", c.volume_brut_m3));
         ligne(ui, "Bois à commander", format!("{:.4} m³", c.volume_commande_m3));
@@ -226,6 +272,18 @@ fn resume(ui: &mut Ui, se: &SousEnsemble, p: &Preferences) {
             ui.label(format!("{:.2} m²", s.surface_m2));
         }
         ui.end_row();
+        ui.label("À peindre, 1 couche (faces + chants)");
+        ui.label(format!("{:.3} m²", c.surface_peinture_m2));
+        for s in &c.par_vantail {
+            ui.label(format!("{:.3} m²", s.surface_peinture_m2));
+        }
+        ui.end_row();
+        ui.label("Languettes (1 couche)");
+        ui.label(format!("{:.3} m²", c.surface_prepeint_m2));
+        for s in &c.par_vantail {
+            ui.label(format!("{:.3} m²", s.surface_prepeint_m2));
+        }
+        ui.end_row();
         ui.label("Volume");
         ui.label(format!("{:.4} m³", c.volume_fini_m3));
         for s in &c.par_vantail {
@@ -240,7 +298,7 @@ fn resume(ui: &mut Ui, se: &SousEnsemble, p: &Preferences) {
         ui.end_row();
     });
     if !c.finition_detail.is_empty() {
-        egui::CollapsingHeader::new("Détail de la finition").show(ui, |ui| {
+        egui::CollapsingHeader::new("Détail de la finition (pots)").default_open(true).show(ui, |ui| {
             for l in &c.finition_detail {
                 ui.label(l);
             }
@@ -251,20 +309,29 @@ fn resume(ui: &mut Ui, se: &SousEnsemble, p: &Preferences) {
             ui.label(format!("{nom} : {:.2} h", h));
         }
     });
-    egui::CollapsingHeader::new("Liste de débit").show(ui, |ui| {
-        for x in &c.pieces {
-            ui.label(format!(
-                "{} : {} x {:.0} x {:.0} x {:.0} (brut {:.0} x {:.0} x {:.0})",
-                x.libelle,
-                x.nb,
-                x.largeur_fini,
-                x.epaisseur_fini,
-                x.longueur_fini,
-                x.largeur_brut,
-                x.epaisseur_brut,
-                x.longueur_brut
-            ));
-        }
+    egui::CollapsingHeader::new("Liste de débit").default_open(true).show(ui, |ui| {
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            egui::Grid::new("debit").striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
+                for t in [
+                    "Vantail", "Lame", "Nb", "Long. fini", "Larg. fini", "Ép. fini", "Long. brut", "Larg. brut", "Ép. brut",
+                ] {
+                    ui.strong(t);
+                }
+                ui.end_row();
+                for x in &c.pieces {
+                    ui.label(&x.libelle);
+                    ui.label(&x.genre);
+                    ui.label(x.nb.to_string());
+                    ui.label(format!("{:.0}", x.longueur_fini));
+                    ui.label(format!("{:.0}", x.largeur_fini));
+                    ui.label(format!("{:.1}", x.epaisseur_fini));
+                    ui.label(format!("{:.0}", x.longueur_brut));
+                    ui.label(format!("{:.0}", x.largeur_brut));
+                    ui.label(format!("{:.0}", x.epaisseur_brut));
+                    ui.end_row();
+                }
+            });
+        });
     });
 }
 
@@ -304,6 +371,14 @@ pub fn prefs_ui(ui: &mut Ui, p: &mut Preferences) {
         champ(ui, "Languette d'about des lames (emboîture)", &mut p.temps_languette_emboiture_min, "min/vantail");
         champ(ui, "Pose", &mut p.pose_h_vantail, "h/vantail");
     });
+    groupe(ui, "Pointes inox A2 (provençaux)", true, |ui| {
+        champ(ui, "Prix des pointes", &mut p.prix_pointes_kg, "€/kg");
+        champ(ui, "Poids d'une boîte", &mut p.poids_boite_pointes_kg, "kg");
+        for (i, t) in p.pointes.iter_mut().enumerate() {
+            champ(ui, &format!("Pointe {} : longueur", i + 1), &mut t.longueur_mm, "mm");
+            champ(ui, &format!("Pointe {} : pièces au kilo", i + 1), &mut t.pieces_par_kg, "pièces/kg");
+        }
+    });
     groupe(ui, "Marge", true, |ui| {
         champ(ui, "Marge sur fournitures (% du prix de vente)", &mut p.marge_fournitures_pct, "%");
     });
@@ -312,6 +387,7 @@ pub fn prefs_ui(ui: &mut Ui, p: &mut Preferences) {
         ui.add(egui::DragValue::new(&mut p.couches_finition).range(0..=10));
         ui.end_row();
         champ(ui, "Rendement", &mut p.rendement_m2_litre, "m²/L");
+        champ(ui, "Rab de peinture (marge sur le besoin)", &mut p.marge_peinture_pct, "%");
         champ(ui, "Prix lasure", &mut p.prix_lasure_litre, "€/L");
         champ(ui, "Prix peinture microporeuse", &mut p.prix_peinture_litre, "€/L");
         champ(ui, "Prix Xyloprim (1 couche, châtaignier/exotique)", &mut p.prix_xyloprim_litre, "€/L");
@@ -331,18 +407,33 @@ pub fn prefs_ui(ui: &mut Ui, p: &mut Preferences) {
         champ(ui, "Recouvrement mi-bois", &mut p.recouvrement_mi_bois_mm, "mm");
         champ(ui, "Largeur couvre-joint (rapporté)", &mut p.largeur_couvre_joint_mm, "mm");
         champ(ui, "Chanfrein des lames (clef)", &mut p.chanfrein_mm, "mm");
+        champ(ui, "Épaisseur par défaut, provençaux", &mut p.epaisseur_defaut_provencal_mm, "mm");
+        champ(ui, "Épaisseur par défaut, volets à clef", &mut p.epaisseur_defaut_clef_mm, "mm");
     });
     groupe(ui, "Bois brut", true, |ui| {
         champ(ui, "Perte sur bois brut", &mut p.perte_brut_pct, "%");
         champ(ui, "Surcote largeur brut", &mut p.surcote_largeur_brut_mm, "mm");
         champ(ui, "Surcote longueur brut", &mut p.surcote_longueur_brut_mm, "mm");
+        champ(ui, "Largeur finie en plus, 2 lames extérieures", &mut p.surcote_lames_ext_mm, "mm");
         champ(ui, "Grande longueur à partir de", &mut p.grande_longueur_mm, "mm");
     });
     groupe(ui, "Humidité", false, |ui| {
         champ(ui, "Humidité du bois par défaut", &mut p.humidite_defaut_pct, "%");
-        champ(ui, "Humidité maximale en service", &mut p.humidite_service_max_pct, "%");
-        for (i, s) in Saison::ALL.iter().enumerate() {
-            champ(ui, &format!("Humidité atelier : {}", s.label()), &mut p.humidite_atelier[i], "%");
+        champ(ui, "Humidité à saturation des fibres (HSF)", &mut p.hsf_pct, "%");
+        champ(ui, "Épisode pluvieux : humidité de l'air", &mut p.humidite_air_pointe_pct, "%");
+        champ(ui, "Épisode pluvieux : température", &mut p.temperature_pointe_c, "°C");
+        champ(ui, "Épisode sec : humidité de l'air", &mut p.humidite_air_secheresse_pct, "%");
+        champ(ui, "Épisode sec : température", &mut p.temperature_secheresse_c, "°C");
+        champ(ui, "Jeu maximal souhaité en été", &mut p.jeu_ete_max_mm, "mm");
+        for (i, m) in Mois::ALL.iter().enumerate() {
+            champ(ui, &format!("{} : température moyenne", m.label()), &mut p.temperature_mois[i], "°C");
+            champ(ui, &format!("{} : humidité relative de l'air", m.label()), &mut p.humidite_air_mois[i], "%");
+            ui.label("      bois à l'équilibre");
+            ui.label(format!(
+                "{:.1} %",
+                crate::climat::humidite_equilibre(p.temperature_mois[i], p.humidite_air_mois[i])
+            ));
+            ui.end_row();
         }
     });
     groupe(ui, "Quincaillerie (prix HT)", true, |ui| {
@@ -362,17 +453,19 @@ pub fn prefs_ui(ui: &mut Ui, p: &mut Preferences) {
     egui::CollapsingHeader::new("Bois (prix, densité, dilatation)")
         .default_open(true)
         .show(ui, |ui| {
-            egui::Grid::new("bois").num_columns(4).striped(true).show(ui, |ui| {
+            egui::Grid::new("bois").num_columns(5).striped(true).show(ui, |ui| {
                 ui.strong("Essence");
                 ui.strong("Prix €/m³");
                 ui.strong("Densité kg/m³");
-                ui.strong("Dilat. %/%");
+                ui.strong("Retrait tg %");
+                ui.strong("Retrait rd %");
                 ui.end_row();
                 for b in p.bois.iter_mut() {
                     ui.label(b.essence.label());
                     ui.add(egui::DragValue::new(&mut b.prix_m3).range(0.0..=20000.0).suffix(" €"));
                     ui.add(egui::DragValue::new(&mut b.densite_kg_m3).range(100.0..=1500.0));
-                    ui.add(egui::DragValue::new(&mut b.coef_dilatation).range(0.0..=1.0).speed(0.005));
+                    ui.add(egui::DragValue::new(&mut b.retrait_tg_pct).range(0.0..=20.0).speed(0.1));
+                    ui.add(egui::DragValue::new(&mut b.retrait_rd_pct).range(0.0..=20.0).speed(0.1));
                     ui.end_row();
                 }
             });

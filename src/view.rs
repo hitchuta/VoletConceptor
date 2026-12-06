@@ -61,6 +61,45 @@ pub fn geometrie(zone: Rect, se: &SousEnsemble, calc: &Calcul, ouverts: &[bool])
     }
 }
 
+/// Cote horizontale dont le texte est placé au-dessus de la ligne.
+fn cote_h_haut(painter: &Painter, x0: f32, x1: f32, y: f32, txt: &str, col: Color32) {
+    let st = Stroke::new(1.0_f32, col);
+    painter.line_segment([pos2(x0, y), pos2(x1, y)], st);
+    painter.line_segment([pos2(x0, y - 4.0), pos2(x0, y + 4.0)], st);
+    painter.line_segment([pos2(x1, y - 4.0), pos2(x1, y + 4.0)], st);
+    painter.text(
+        pos2((x0 + x1) / 2.0, y - 4.0),
+        egui::Align2::CENTER_BOTTOM,
+        txt,
+        egui::FontId::proportional(12.0),
+        col,
+    );
+}
+
+fn fmt_jeu(v: f32) -> String {
+    if (v - v.round()).abs() < 0.05 {
+        format!("{:.0}", v)
+    } else {
+        format!("{:.1}", v)
+    }
+}
+
+/// Jeux horizontaux de la face extérieure : (début, fin, libellé, est un jeu de battement).
+/// Jeu extérieur aux deux extrémités du tableau, jeu de battement entre les vantaux.
+fn jeux_horizontaux(calc: &Calcul, w: f32) -> Vec<(f32, f32, String, bool)> {
+    let mut v = Vec::new();
+    if let (Some(first), Some(last)) = (calc.vantaux.first(), calc.vantaux.last()) {
+        v.push((0.0, first.x0_mm, format!("j. ext. {}", fmt_jeu(calc.jeu_exterieur)), false));
+        for k in 0..calc.vantaux.len() - 1 {
+            let fa = calc.vantaux[k].x0_mm + calc.vantaux[k].largeur_mm;
+            let fb = calc.vantaux[k + 1].x0_mm;
+            v.push((fa, fb, format!("j. bat. {}", fmt_jeu(calc.jeu_battement)), true));
+        }
+        v.push((last.x0_mm + last.largeur_mm, w, format!("j. ext. {}", fmt_jeu(calc.jeu_exterieur)), false));
+    }
+    v
+}
+
 fn cote_h(painter: &Painter, x0: f32, x1: f32, y: f32, txt: &str, col: Color32) {
     let st = Stroke::new(1.0_f32, col);
     painter.line_segment([pos2(x0, y), pos2(x1, y)], st);
@@ -177,6 +216,21 @@ pub fn face(
             // lames verticales (arrêtées sous la lame d'emboîture)
             let mut cum = 0.0;
             for (i, l) in v.lames.iter().enumerate() {
+                {
+                    // largeur apparente de la lame (corps, sans le jeu)
+                    let gj = calc.jeu_entre_lames;
+                    let bl = x0 + cum + if i > 0 { gj / 2.0 } else { 0.0 };
+                    let br = x0 + cum + l - if i + 1 < v.lames.len() { gj / 2.0 } else { 0.0 };
+                    if (br - bl) * g.echelle >= 14.0 {
+                        painter.text(
+                            g.pt((bl + br) / 2.0, jeu + calc.hauteur_vantail * 0.3),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{:.0}", br - bl),
+                            egui::FontId::proportional(10.0),
+                            Color32::from_gray(30),
+                        );
+                    }
+                }
                 cum += l;
                 if i + 1 == v.lames.len() {
                     break;
@@ -240,6 +294,20 @@ pub fn face(
             let mut cum = 0.0;
             if calc.provencal {
                 for (i, l) in v.lames_h.iter().enumerate() {
+                    {
+                        let gj = calc.jeu_entre_lames;
+                        let bl = cum + if i > 0 { gj / 2.0 } else { 0.0 };
+                        let br = cum + l - if i + 1 < v.lames_h.len() { gj / 2.0 } else { 0.0 };
+                        if (br - bl) * g.echelle >= 11.0 {
+                            painter.text(
+                                pnt(0.5, (bl + br) / 2.0 / calc.hauteur_vantail),
+                                egui::Align2::CENTER_CENTER,
+                                format!("{:.0}", br - bl),
+                                egui::FontId::proportional(10.0),
+                                Color32::from_gray(30),
+                            );
+                        }
+                    }
                     cum += l;
                     if i + 1 == v.lames_h.len() {
                         break;
@@ -250,6 +318,22 @@ pub fn face(
             } else {
                 let t_rail = if emb > 0.0 { 1.0 - emb / hv } else { 1.0 };
                 for (i, l) in v.lames.iter().enumerate() {
+                    {
+                        let gj = calc.jeu_entre_lames;
+                        let bl = cum + if i > 0 { gj / 2.0 } else { 0.0 };
+                        let br = cum + l - if i + 1 < v.lames.len() { gj / 2.0 } else { 0.0 };
+                        let fc = (bl + br) / 2.0 / v.largeur_mm;
+                        let uc = if v.charniere_gauche { fc } else { 1.0 - fc };
+                        if (br - bl) * g.echelle * 0.5 >= 14.0 {
+                            painter.text(
+                                pnt(uc, 0.3),
+                                egui::Align2::CENTER_CENTER,
+                                format!("{:.0}", br - bl),
+                                egui::FontId::proportional(10.0),
+                                Color32::from_gray(30),
+                            );
+                        }
+                    }
                     cum += l;
                     if i + 1 == v.lames.len() {
                         break;
@@ -337,6 +421,9 @@ pub fn face(
             );
         }
         cote_h(painter, x_gauche, g.pt(w, 0.0).x, y_bas + 36.0, &format!("{:.0} mm", se.largeur_mm), texte);
+        for (a, b, txt, _) in jeux_horizontaux(calc, w) {
+            cote_h(painter, g.pt(a, 0.0).x, g.pt(b, 0.0).x, y_bas + 58.0, &txt, texte);
+        }
         cote_v(painter, x_gauche - 26.0, y_bas, g.pt(0.0, h).y, &format!("{:.0} mm", se.hauteur_mm), texte);
     }
     painter.text(
@@ -571,6 +658,19 @@ fn coupe(
             }
         }
 
+        // largeur apparente de chaque lame verticale
+        for (bl, br) in &segs {
+            if (br - bl) * s >= 16.0 {
+                let t_txt = if calc.provencal { h / 2.0 } else { e / 2.0 };
+                cp.painter.text(
+                    cp.p((bl + br) / 2.0, t_txt),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{:.0}", br - bl),
+                    egui::FontId::proportional(10.0),
+                    Color32::from_gray(30),
+                );
+            }
+        }
         // battement avec le vantail suivant
         if k + 1 < n {
             let fa = v.x0_mm + v.largeur_mm;
@@ -620,16 +720,43 @@ pub fn dessus(
     let centre_x = g.ox + w * g.echelle / 2.0;
     let ox = centre_x - w * s / 2.0;
     let e_px = se.epaisseur_mm * s;
-    let yc = zone.min.y + 38.0 + e_px / 2.0;
+    // en mi-bois, une rangée de cotes intérieures est ajoutée au-dessus de la coupe
+    let mi_bois = calc.mi_bois && calc.vantaux.len() >= 2;
+    let yc = zone.min.y + if mi_bois { 86.0 } else { 62.0 } + e_px / 2.0;
     coupe(painter, ox, yc, s, se, calc, p, fond);
 
     // cotes finales
     let px = |x_mm: f32| ox + x_mm * s;
     let y_bas = yc + e_px / 2.0 + 14.0;
     for v in &calc.vantaux {
-        cote_h(painter, px(v.x0_mm), px(v.x0_mm + v.largeur_mm), y_bas, &format!("{:.0}", v.largeur_mm), texte);
+        let txt = if mi_bois {
+            format!("ext. {:.0}", v.largeur_mm)
+        } else {
+            format!("{:.0}", v.largeur_mm)
+        };
+        cote_h(painter, px(v.x0_mm), px(v.x0_mm + v.largeur_mm), y_bas, &txt, texte);
+    }
+    if mi_bois {
+        // face intérieure : le recouvrement décale le début et la fin de chaque vantail
+        let rec = p.recouvrement_mi_bois_mm;
+        let n = calc.vantaux.len();
+        let y_haut = yc - e_px / 2.0 - 12.0;
+        for (k, v) in calc.vantaux.iter().enumerate() {
+            let xi0 = v.x0_mm - if k > 0 { rec } else { 0.0 };
+            let xi1 = v.x0_mm + v.largeur_mm - if k + 1 < n { rec } else { 0.0 };
+            cote_h_haut(painter, px(xi0), px(xi1), y_haut, &format!("int. {:.0}", xi1 - xi0), texte);
+        }
     }
     cote_h(painter, px(0.0), px(w), y_bas + 22.0, &format!("{:.0} mm", w), texte);
+    // jeux sur la face extérieure (sous la coupe) et sur la face intérieure (au-dessus) ;
+    // en mi-bois, le joint intérieur est décalé du recouvrement
+    let decal = if mi_bois { p.recouvrement_mi_bois_mm } else { 0.0 };
+    let y_jeu_int = yc - e_px / 2.0 - 12.0 - if mi_bois { 24.0 } else { 0.0 };
+    for (a, b, txt, bat) in jeux_horizontaux(calc, w) {
+        cote_h(painter, px(a), px(b), y_bas + 44.0, &txt, texte);
+        let d = if bat { decal } else { 0.0 };
+        cote_h_haut(painter, px(a - d), px(b - d), y_jeu_int, &txt, texte);
+    }
     cote_v(
         painter,
         px(-30.0) - 8.0,

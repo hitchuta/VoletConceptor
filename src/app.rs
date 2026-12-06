@@ -130,6 +130,7 @@ impl App {
                         page: 0,
                         brouillon: SousEnsemble {
                             nom: format!("Volet {}", p.sous_ensembles.len() + 1),
+                            epaisseur_mm: self.prefs.epaisseur_defaut(TypeVolet::Provencal),
                             ..Default::default()
                         },
                     });

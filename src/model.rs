@@ -50,21 +50,25 @@ choix!(Finition {
     PeintureMicroporeuse => "Peinture microporeuse",
 });
 
-choix!(Saison {
-    Hiver => "Hiver",
-    Printemps => "Printemps",
-    Ete => "Été",
-    Automne => "Automne",
+choix!(Mois {
+    Janvier => "Janvier",
+    Fevrier => "Février",
+    Mars => "Mars",
+    Avril => "Avril",
+    Mai => "Mai",
+    Juin => "Juin",
+    Juillet => "Juillet",
+    Aout => "Août",
+    Septembre => "Septembre",
+    Octobre => "Octobre",
+    Novembre => "Novembre",
+    Decembre => "Décembre",
 });
 
-impl Saison {
+impl Mois {
+    /// Position dans l'année, 0 = janvier.
     pub fn index(&self) -> usize {
-        match self {
-            Saison::Hiver => 0,
-            Saison::Printemps => 1,
-            Saison::Ete => 2,
-            Saison::Automne => 3,
-        }
+        Self::ALL.iter().position(|m| m == self).unwrap_or(0)
     }
 }
 
@@ -106,7 +110,8 @@ pub struct SousEnsemble {
     pub arret: bool,
     pub finition: Finition,
     pub emboiture: bool,
-    pub saison: Saison,
+    /// Mois de fabrication : donne l'humidité du bois à la fabrication (climat de la région).
+    pub mois_fabrication: Mois,
     // Surcharges des préférences (None = valeur des préférences)
     pub jeu_exterieur_mm: Option<f32>,
     pub jeu_battement_mm: Option<f32>,
@@ -122,7 +127,7 @@ impl Default for SousEnsemble {
             essence: Essence::PinDuNord,
             hauteur_mm: 1400.0,
             largeur_mm: 1000.0,
-            epaisseur_mm: 27.0,
+            epaisseur_mm: 40.0,
             avec_cintre: false,
             hauteur_cintre_mm: 150.0,
             battement: Battement::Rapporte,
@@ -133,7 +138,7 @@ impl Default for SousEnsemble {
             arret: true,
             finition: Finition::Lasure,
             emboiture: false,
-            saison: Saison::Automne,
+            mois_fabrication: Mois::Septembre,
             jeu_exterieur_mm: None,
             jeu_battement_mm: None,
             largeur_lame_visible_mm: None,
