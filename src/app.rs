@@ -17,6 +17,8 @@ enum Action {
     Ouvrir,
     Enregistrer,
     EnregistrerSous,
+    ExporterDevis,
+    ExporterFabrication,
     AjouterSous,
     SupprimerSous,
     Quitter,
@@ -90,6 +92,35 @@ impl App {
         }
     }
 
+    /// Demande un nom de fichier puis écrit le contenu produit par `generer`.
+    fn exporter(
+        &mut self,
+        filtre: &str,
+        extension: &str,
+        suffixe: &str,
+        generer: fn(&Projet, &Preferences) -> Vec<u8>,
+    ) {
+        let Some(p) = &self.projet else {
+            self.statut = "Créez d'abord un projet.".into();
+            return;
+        };
+        let mut dialogue = rfd::FileDialog::new()
+            .add_filter(filtre, &[extension])
+            .set_file_name(format!("{} - {suffixe}.{extension}", p.nom));
+        if let Some(dossier) = self.chemin.as_ref().and_then(|c| c.parent()) {
+            dialogue = dialogue.set_directory(dossier);
+        }
+        if let Some(mut chemin) = dialogue.save_file() {
+            if chemin.extension().is_none() {
+                chemin.set_extension(extension);
+            }
+            match std::fs::write(&chemin, generer(p, &self.prefs)) {
+                Ok(()) => self.statut = format!("Exporté : {}", chemin.display()),
+                Err(e) => self.statut = format!("Erreur d'export : {e}"),
+            }
+        }
+    }
+
     fn ouvrir(&mut self) {
         let choix = rfd::FileDialog::new()
             .add_filter("Projet volets", &["volets"])
@@ -124,6 +155,15 @@ impl App {
             Action::Ouvrir => self.ouvrir(),
             Action::Enregistrer => self.enregistrer(),
             Action::EnregistrerSous => self.enregistrer_sous(),
+            Action::ExporterDevis => {
+                self.exporter("Classeur OpenDocument", "ods", "devis", crate::export::devis)
+            }
+            Action::ExporterFabrication => self.exporter(
+                "Document PDF",
+                "pdf",
+                "fabrication",
+                crate::export::fiche_fabrication,
+            ),
             Action::AjouterSous => match &self.projet {
                 Some(p) => {
                     self.assistant = Some(Assistant {
@@ -175,6 +215,22 @@ impl eframe::App for App {
                     }
                     if ui.button("Enregistrer sous…").clicked() {
                         action = Some(Action::EnregistrerSous);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    let projet = self.projet.is_some();
+                    if ui
+                        .add_enabled(projet, egui::Button::new("Exporter le devis (OpenOffice .ods)…"))
+                        .clicked()
+                    {
+                        action = Some(Action::ExporterDevis);
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(projet, egui::Button::new("Exporter la fiche de fabrication (PDF)…"))
+                        .clicked()
+                    {
+                        action = Some(Action::ExporterFabrication);
                         ui.close_menu();
                     }
                     ui.separator();

@@ -3,7 +3,7 @@
 
 use crate::climat;
 use crate::model::*;
-use crate::prefs::Preferences;
+use crate::prefs::{Bois, Preferences};
 
 /// (épaisseur brute, épaisseur finie maximale) des plateaux courants.
 const TABLE_BRUT: [(f32, f32); 6] = [
@@ -300,8 +300,49 @@ fn texte_pots(nom: &str, litres: f32, pots: (u32, u32, u32, f32), prix_l: f32) -
     )
 }
 
+/// Données de départ partagées par les étapes du calcul d'un sous-ensemble.
+struct Base<'a> {
+    se: &'a SousEnsemble,
+    p: &'a Preferences,
+    bois: Bois,
+    /// Largeur visible d'une lame (sans le jeu).
+    visible: f32,
+    /// Nombre de vantaux.
+    n: usize,
+    nf: f32,
+    /// Largeur et hauteur d'un vantail.
+    w_vant: f32,
+    h_vant: f32,
+    /// Épaisseur du volet et d'une couche de lames (moitié pour les provençaux).
+    ep: f32,
+    couche: f32,
+    /// Languette, recouvrement mi-bois, hauteur d'emboîture (0 = sans).
+    lg: f32,
+    rec: f32,
+    emb: f32,
+    /// Longueur des lames verticales (raccourcies sous l'emboîture + languette d'about).
+    long_vert: f32,
+}
+
 pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
     let mut c = Calcul::default();
+    let Some(b) = preparer(&mut c, se, p) else {
+        return c;
+    };
+    humidite(&mut c, &b);
+    vantaux_et_lames(&mut c, &b);
+    debit(&mut c, &b);
+    surfaces_volumes(&mut c, &b);
+    quincaillerie(&mut c, &b);
+    pointes(&mut c, &b);
+    finition(&mut c, &b);
+    temps(&mut c, &b);
+    c
+}
+
+/// Jeux, dimensions des vantaux et options ; `None` (avec `c.erreur`) si le
+/// calcul est impossible.
+fn preparer<'a>(c: &mut Calcul, se: &'a SousEnsemble, p: &'a Preferences) -> Option<Base<'a>> {
     let jeu_ext = se.jeu_exterieur_mm.unwrap_or(p.jeu_exterieur_mm);
     let jeu_bat = se.jeu_battement_mm.unwrap_or(p.jeu_battement_mm);
     let visible = se
@@ -314,7 +355,7 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
 
     if se.type_volet == TypeVolet::Persienne {
         c.erreur = Some("Persienne : calcul pas encore disponible.".into());
-        return c;
+        return None;
     }
 
     let n = se.vantaux.nb();
@@ -323,26 +364,43 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
     let h_vant = se.hauteur_mm - 2.0 * jeu_ext;
     if w_dispo <= 0.0 || h_vant <= 0.0 {
         c.erreur = Some("Dimensions trop petites par rapport aux jeux.".into());
-        return c;
+        return None;
     }
     let w_vant = w_dispo / nf;
     c.hauteur_vantail = h_vant;
     c.provencal = se.type_volet == TypeVolet::Provencal;
     c.mi_bois = se.vantaux.battement() && se.battement == Battement::MiBois;
     c.rapporte = se.vantaux.battement() && se.battement == Battement::Rapporte;
-    let rec = p.recouvrement_mi_bois_mm;
     // Emboîture : uniquement pour les volets à lames (clef)
     c.emboiture = se.emboiture && !c.provencal;
     let emb = if c.emboiture { p.largeur_emboiture_mm } else { 0.0 };
     c.emboiture_mm = emb;
     c.largeur_couvre_joint = p.largeur_couvre_joint_mm;
     let ep = se.epaisseur_mm;
-    // Provençaux : deux couches de lames croisées, chacune de la moitié de l'épaisseur
-    let couche = if c.provencal { ep / 2.0 } else { ep };
     let lg = p.languette_mm;
-    let bois = p.bois_info(se.essence);
+    Some(Base {
+        se,
+        p,
+        bois: p.bois_info(se.essence),
+        visible,
+        n,
+        nf,
+        w_vant,
+        h_vant,
+        ep,
+        // Provençaux : deux couches de lames croisées, chacune de la moitié de l'épaisseur
+        couche: if c.provencal { ep / 2.0 } else { ep },
+        lg,
+        rec: p.recouvrement_mi_bois_mm,
+        emb,
+        // avec emboîture, les lames verticales s'arrêtent sous l'emboîture + languette
+        long_vert: if c.emboiture { h_vant - emb + lg } else { h_vant },
+    })
+}
 
-    // --- Humidité et dilatation ---
+/// Humidité et dilatation : jeu entre lames, retrait en période sèche.
+fn humidite(c: &mut Calcul, b: &Base) {
+    let (se, p) = (b.se, b.p);
     // Chaque lame gonfle des deux côtés (moitié par chant) : un joint reçoit la
     // moitié de chacune des deux lames voisines, soit la dilatation d'une lame.
     // Humidité d'équilibre du bois mois par mois (climat de la région), voir climat.rs.
@@ -371,8 +429,8 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
     // Variation de largeur = largeur x retrait tangentiel / HSF x variation d'humidité
     // (lames débitées sur dosse : sens tangentiel, cas le plus défavorable).
     let delta = (c.humidite_max - c.humidite_moyenne).max(0.0);
-    let coef = bois.retrait_tg_pct / p.hsf_pct.max(1.0);
-    c.dilatation_mm = visible * coef / 100.0 * delta;
+    let coef = b.bois.retrait_tg_pct / p.hsf_pct.max(1.0);
+    c.dilatation_mm = b.visible * coef / 100.0 * delta;
     c.jeu_entre_lames = c.dilatation_mm.max(p.jeu_inter_lame_mm);
 
     // Cas inverse : retrait en période sèche, qui s'ajoute au jeu de fabrication en été
@@ -391,7 +449,7 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
     } else {
         Mois::ALL[m_min].label().to_string()
     };
-    c.retrait_mm = visible * coef / 100.0 * (c.humidite_moyenne - c.humidite_min).max(0.0);
+    c.retrait_mm = b.visible * coef / 100.0 * (c.humidite_moyenne - c.humidite_min).max(0.0);
     c.jeu_ete_mm = c.jeu_entre_lames + c.retrait_mm;
     if c.jeu_ete_mm > p.jeu_ete_max_mm {
         // le jeu d'été vaut l'amplitude totale (gonflement + retrait) : l'humidité à la
@@ -401,19 +459,21 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
             c.jeu_ete_mm, p.jeu_ete_max_mm
         ));
     }
-    let jeu_l = c.jeu_entre_lames;
+}
 
-    // --- Vantaux et lames (le jeu entre lames compte dans la largeur) ---
-    for k in 0..n {
-        let charniere_gauche = n == 1 || ((k as f32 + 0.5) < nf / 2.0);
+/// Position des vantaux et largeur des lames (le jeu entre lames compte dans la largeur).
+fn vantaux_et_lames(c: &mut Calcul, b: &Base) {
+    let jeu_l = c.jeu_entre_lames;
+    for k in 0..b.n {
+        let charniere_gauche = b.n == 1 || ((k as f32 + 0.5) < b.nf / 2.0);
         c.vantaux.push(VantailCalc {
-            x0_mm: jeu_ext + k as f32 * (w_vant + jeu_bat),
-            largeur_mm: w_vant,
+            x0_mm: c.jeu_exterieur + k as f32 * (b.w_vant + c.jeu_battement),
+            largeur_mm: b.w_vant,
             // la lame recoupée est côté battement ; cellules = lame + moitié du jeu de chaque côté
-            lames: cellules(&repartir_coupe(w_vant, visible, jeu_l, !charniere_gauche), jeu_l),
+            lames: cellules(&repartir_coupe(b.w_vant, b.visible, jeu_l, !charniere_gauche), jeu_l),
             // lames horizontales (provençaux) de bas en haut : la lame du bas est recoupée
             lames_h: if c.provencal {
-                cellules(&repartir_coupe(h_vant, visible, jeu_l, true), jeu_l)
+                cellules(&repartir_coupe(b.h_vant, b.visible, jeu_l, true), jeu_l)
             } else {
                 Vec::new()
             },
@@ -425,18 +485,22 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
         .iter()
         .map(|v| v.lames.len() + v.lames_h.len())
         .sum();
+}
 
-    // --- Pièces (débit) ---
+/// Liste de débit : lames verticales et horizontales regroupées par largeur,
+/// emboîtures, couvre-joints.
+fn debit(c: &mut Calcul, b: &Base) {
+    let (p, n, lg, rec) = (b.p, b.n, b.lg, b.rec);
+    let jeu_l = c.jeu_entre_lames;
     let lang_vert = if c.provencal { lg } else { p.languette_double_mm };
-    // lames verticales : avec emboîture, elles s'arrêtent sous l'emboîture + languette
-    let long_vert = if c.emboiture { h_vant - emb + lg } else { h_vant };
+    let mut pieces = Vec::new();
     for (k, v) in c.vantaux.iter().enumerate() {
         let jl = c.mi_bois && k > 0;
         let jr = c.mi_bois && k + 1 < n;
         // mi-bois : le vantail de droite du joint avance côté intérieur de `rec`,
         // celui de gauche s'arrête `rec` plus tôt côté intérieur
         let extra = if jl { rec } else { 0.0 };
-        let long_h = w_vant + (if jl { rec } else { 0.0 }) - (if jr { rec } else { 0.0 });
+        let long_h = b.w_vant + (if jl { rec } else { 0.0 }) - (if jr { rec } else { 0.0 });
 
         // lames verticales : +surcote sur les 2 lames extérieures (liste de débit)
         let mut groupes: Vec<(f32, usize)> = Vec::new();
@@ -458,8 +522,8 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
             }
         }
         for (l, nb) in groupes {
-            c.pieces.push(
-                piece(Some(k), format!("Vantail {}", k + 1), nb, l, couche, long_vert, p).genre("verticale"),
+            pieces.push(
+                piece(Some(k), format!("Vantail {}", k + 1), nb, l, b.couche, b.long_vert, p).genre("verticale"),
             );
         }
 
@@ -480,8 +544,8 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
                 }
             }
             for (l, nb) in gh {
-                c.pieces.push(
-                    piece(Some(k), format!("Vantail {}", k + 1), nb, l, couche, long_h, p)
+                pieces.push(
+                    piece(Some(k), format!("Vantail {}", k + 1), nb, l, b.couche, long_h, p)
                         .genre("horizontale"),
                 );
             }
@@ -489,27 +553,32 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
 
         // emboîture : une lame horizontale en haut, rainurée pour recevoir les languettes
         if c.emboiture {
-            c.pieces.push(
-                piece(Some(k), format!("Vantail {}", k + 1), 1, emb, ep, w_vant + extra, p)
+            pieces.push(
+                piece(Some(k), format!("Vantail {}", k + 1), 1, b.emb, b.ep, b.w_vant + extra, p)
                     .genre("emboîture (rainurée)"),
             );
         }
     }
     if c.rapporte && n >= 2 {
-        c.pieces.push(
-            piece(None, "Couvre-joint".into(), n - 1, p.largeur_couvre_joint_mm, ep / 2.0, h_vant, p)
+        pieces.push(
+            piece(None, "Couvre-joint".into(), n - 1, p.largeur_couvre_joint_mm, b.ep / 2.0, b.h_vant, p)
                 .genre("rapporté"),
         );
     }
+    c.pieces = pieces;
+}
 
-    // --- Surface, volumes, poids (total et par vantail) ---
+/// Surface, volumes, poids (total et par vantail), bois à commander et son coût.
+fn surfaces_volumes(c: &mut Calcul, b: &Base) {
+    let (se, p, n, rec, couche, ep) = (b.se, b.p, b.n, b.rec, b.couche, b.ep);
+    let (w_vant, h_vant) = (b.w_vant, b.h_vant);
     let w = se.largeur_mm / 1000.0;
     let h = se.hauteur_mm / 1000.0;
     let cint = se.cintre_effectif() / 1000.0;
     c.surface_m2 = w * (h - cint) + w * cint * 2.0 / 3.0;
     let ratio_cintre = if w * h > 0.0 { c.surface_m2 / (w * h) } else { 1.0 };
     c.volume_fini_m3 = c.pieces.iter().map(|x| x.volume_fini_m3()).sum::<f32>() * ratio_cintre;
-    c.poids_kg = c.volume_fini_m3 * bois.densite_kg_m3;
+    c.poids_kg = c.volume_fini_m3 * b.bois.densite_kg_m3;
     for k in 0..n {
         let vol = c
             .pieces
@@ -525,27 +594,30 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
         let extra_mb = (if c.mi_bois && k > 0 { rec } else { 0.0 })
             - (if c.mi_bois && k + 1 < n { rec } else { 0.0 });
         let languettes = if c.provencal {
-            long_vert * couche * nb_l + (w_vant + extra_mb) * couche * nb_h
+            b.long_vert * couche * nb_l + (w_vant + extra_mb) * couche * nb_h
         } else {
-            long_vert * couche * (nb_l - 1.0).max(0.0) * 2.0
+            b.long_vert * couche * (nb_l - 1.0).max(0.0) * 2.0
         };
         c.par_vantail.push(StatsVantail {
             surface_m2: w_vant * h_vant / 1e6 * ratio_cintre,
             surface_peinture_m2: (2.0 * w_vant * h_vant * ratio_cintre + 2.0 * h_vant * ep + 2.0 * w_vant * ep) / 1e6,
             surface_prepeint_m2: languettes / 1e6,
             volume_fini_m3: vol,
-            poids_kg: vol * bois.densite_kg_m3,
+            poids_kg: vol * b.bois.densite_kg_m3,
         });
     }
     c.volume_brut_m3 = c.pieces.iter().map(|x| x.volume_brut_m3()).sum();
     c.volume_commande_m3 = c.volume_brut_m3 * (1.0 + p.perte_brut_pct / 100.0);
-    c.cout_bois = c.volume_commande_m3 * bois.prix_m3;
-    if bois.prix_m3 <= 0.0 {
+    c.cout_bois = c.volume_commande_m3 * b.bois.prix_m3;
+    if b.bois.prix_m3 <= 0.0 {
         c.avertissements
             .push(format!("Prix du bois non renseigné pour {} (Édition > Préférences).", se.essence.label()));
     }
+}
 
-    // --- Quincaillerie ---
+/// Gonds, pentures, arrêts, battements, espagnolettes et leur coût.
+fn quincaillerie(c: &mut Calcul, b: &Base) {
+    let (se, p, n) = (b.se, b.p, b.n);
     c.nb_gonds_par_vantail = if se.hauteur_mm < p.seuil_hauteur_gonds_mm {
         p.gonds_sous_seuil
     } else {
@@ -562,51 +634,70 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
         + p.prix_espagnolette * c.nb_espagnolettes as f32
         + p.prix_arret * c.nb_arrets as f32
         + p.prix_battement * c.nb_battements as f32;
+}
 
-    // --- Pointes (provençaux) : par vantail, m lames horizontales x (N lames verticales + 1) ---
-    if c.provencal {
-        c.nb_clous = c.vantaux.iter().map(|v| v.lames_h.len() * (v.lames.len() + 1)).sum();
-        // pas de clou retourné : longueur >= 1,5 x épaisseur de lame (la moitié dans la 2e lame),
-        // sans dépasser l'épaisseur du volet
-        let mini = couche * 1.5;
-        let mut tailles = p.pointes.clone();
-        tailles.sort_by(|a, b| a.longueur_mm.partial_cmp(&b.longueur_mm).unwrap_or(std::cmp::Ordering::Equal));
-        let choix = tailles
-            .iter()
-            .find(|t| t.longueur_mm >= mini)
-            .or_else(|| tailles.last());
-        if let Some(t) = choix {
-            c.longueur_clou_mm = t.longueur_mm;
-            if t.longueur_mm < mini {
-                c.avertissements.push(format!(
-                    "Pointes : aucune longueur assez longue (mini {mini:.1} mm), {:.0} mm retenue.",
-                    t.longueur_mm
-                ));
-            } else if t.longueur_mm > ep {
-                c.avertissements.push(format!(
-                    "Pointes : {:.0} mm dépasse l'épaisseur du volet ({ep:.0} mm), pas de clou retourné.",
-                    t.longueur_mm
-                ));
-            }
-            let kg = c.nb_clous as f32 / t.pieces_par_kg.max(1.0);
-            let boite = p.poids_boite_pointes_kg.max(0.1);
-            c.nb_boites_clous = (kg / boite).ceil() as u32;
-            c.cout_clous = c.nb_boites_clous as f32 * boite * p.prix_pointes_kg;
-            c.cout_quincaillerie += c.cout_clous;
-        }
+/// Pointes (provençaux) : par vantail, m lames horizontales x (N lames verticales + 1).
+/// Leur coût s'ajoute à la quincaillerie.
+fn pointes(c: &mut Calcul, b: &Base) {
+    if !c.provencal {
+        return;
     }
+    let (p, couche, ep) = (b.p, b.couche, b.ep);
+    c.nb_clous = c.vantaux.iter().map(|v| v.lames_h.len() * (v.lames.len() + 1)).sum();
+    // pas de clou retourné : longueur >= 1,5 x épaisseur de lame (la moitié dans la 2e lame),
+    // sans dépasser l'épaisseur du volet
+    let mini = couche * 1.5;
+    let mut tailles = p.pointes.clone();
+    tailles.sort_by(|a, b| a.longueur_mm.partial_cmp(&b.longueur_mm).unwrap_or(std::cmp::Ordering::Equal));
+    let choix = tailles
+        .iter()
+        .find(|t| t.longueur_mm >= mini)
+        .or_else(|| tailles.last());
+    if let Some(t) = choix {
+        c.longueur_clou_mm = t.longueur_mm;
+        if t.longueur_mm < mini {
+            c.avertissements.push(format!(
+                "Pointes : aucune longueur assez longue (mini {mini:.1} mm), {:.0} mm retenue.",
+                t.longueur_mm
+            ));
+        } else if t.longueur_mm > ep {
+            c.avertissements.push(format!(
+                "Pointes : {:.0} mm dépasse l'épaisseur du volet ({ep:.0} mm), pas de clou retourné.",
+                t.longueur_mm
+            ));
+        }
+        let kg = c.nb_clous as f32 / t.pieces_par_kg.max(1.0);
+        let boite = p.poids_boite_pointes_kg.max(0.1);
+        c.nb_boites_clous = (kg / boite).ceil() as u32;
+        c.cout_clous = c.nb_boites_clous as f32 * boite * p.prix_pointes_kg;
+        c.cout_quincaillerie += c.cout_clous;
+    }
+}
 
-    // --- Finition ---
+/// Produit de finition : (nombre de couches, prix au litre, nom) ; 0 couche sans finition.
+fn produit_finition(b: &Base) -> (u32, f32, &'static str) {
+    let p = b.p;
+    match b.se.finition {
+        Finition::Aucune => (0, 0.0, ""),
+        Finition::Lasure => (p.couches_finition, p.prix_lasure_litre, "Lasure"),
+        Finition::PeintureMicroporeuse => (p.couches_finition, p.prix_peinture_litre, "Peinture microporeuse"),
+    }
+}
+
+/// Xyloprim (1 couche) avant finition, pour le châtaignier et l'exotique.
+fn avec_xyloprim(b: &Base, couches: u32) -> bool {
+    couches > 0 && matches!(b.se.essence, Essence::Chataignier | Essence::Exotique)
+}
+
+/// Surfaces à peindre, litres, pots et coût de la finition.
+fn finition(c: &mut Calcul, b: &Base) {
+    let p = b.p;
     // Après assemblage : 2 faces + chants de chaque vantail (plusieurs couches).
     c.surface_peinture_m2 = c.par_vantail.iter().map(|v| v.surface_peinture_m2).sum();
     // Avant assemblage : languettes des lames, une seule couche.
     c.surface_prepeint_m2 = c.par_vantail.iter().map(|v| v.surface_prepeint_m2).sum();
-    let (couches, prix_litre, nom_produit) = match se.finition {
-        Finition::Aucune => (0, 0.0, ""),
-        Finition::Lasure => (p.couches_finition, p.prix_lasure_litre, "Lasure"),
-        Finition::PeintureMicroporeuse => (p.couches_finition, p.prix_peinture_litre, "Peinture microporeuse"),
-    };
-    let xylo = couches > 0 && matches!(se.essence, Essence::Chataignier | Essence::Exotique);
+    let (couches, prix_litre, nom_produit) = produit_finition(b);
+    let xylo = avec_xyloprim(b, couches);
     let rend = p.rendement_m2_litre.max(0.1);
     let (s_f, s_p) = (c.surface_peinture_m2, c.surface_prepeint_m2);
     let rab = 1.0 + p.marge_peinture_pct / 100.0;
@@ -632,8 +723,14 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
         c.finition_detail
             .push(texte_pots("Xyloprim (1 couche)", litres, pots, p.prix_xyloprim_litre));
     }
+}
 
-    // --- Temps de fabrication (heures), pose comptée à part ---
+/// Temps de fabrication (heures) par étape et coût de la main-d'œuvre ; pose comptée à part.
+fn temps(c: &mut Calcul, b: &Base) {
+    let (p, nf) = (b.p, b.nf);
+    let (couches, _, _) = produit_finition(b);
+    let xylo = avec_xyloprim(b, couches);
+    let (s_f, s_p) = (c.surface_peinture_m2, c.surface_prepeint_m2);
     let nl = c.nb_lames as f32;
     let mut t: Vec<(String, f32)> = Vec::new();
     t.push(("Débit".into(), p.temps_debit_h_m3 * c.volume_commande_m3));
@@ -684,7 +781,6 @@ pub fn calculer(se: &SousEnsemble, p: &Preferences) -> Calcul {
     c.cout_main_oeuvre = c.heures * p.taux_horaire;
     c.heures_pose = p.pose_h_vantail * nf;
     c.cout_pose = c.heures_pose * p.taux_horaire;
-    c
 }
 
 #[cfg(test)]
@@ -724,6 +820,112 @@ mod tests {
         let retour = corps(&cel, 2.0);
         for (x, y) in b.iter().zip(retour.iter()) {
             assert!((x - y).abs() < 0.01);
+        }
+    }
+
+    /// Jeu de cas couvrant toutes les branches de `calculer` : types, vantaux,
+    /// battements, essences, finitions, emboîture, cintre, quincaillerie,
+    /// surcharges des préférences, grandes longueurs, erreurs.
+    fn cas_non_regression() -> Vec<SousEnsemble> {
+        let mut v = Vec::new();
+        let mut i = 0usize;
+        for t in [TypeVolet::Provencal, TypeVolet::SimpleCle] {
+            for va in Vantaux::ALL {
+                for b in Battement::ALL {
+                    v.push(SousEnsemble {
+                        type_volet: t,
+                        vantaux: *va,
+                        battement: *b,
+                        essence: Essence::ALL[i % 3],
+                        finition: Finition::ALL[(i / 3) % 3],
+                        emboiture: i.is_multiple_of(2),
+                        avec_cintre: i.is_multiple_of(3),
+                        hauteur_cintre_mm: 120.0 + 10.0 * i as f32,
+                        mois_fabrication: Mois::ALL[i % 12],
+                        largeur_mm: 600.0 + 97.0 * i as f32,
+                        hauteur_mm: 1100.0 + 63.0 * i as f32,
+                        epaisseur_mm: [27.0, 32.0, 40.0, 45.0][i % 4],
+                        pentures: !i.is_multiple_of(5),
+                        pose_gond: PoseGond::ALL[i % 2],
+                        espagnolette: i % 4 != 1,
+                        arret: i % 3 != 2,
+                        ..Default::default()
+                    });
+                    i += 1;
+                }
+            }
+        }
+        // surcharges des préférences
+        v.push(SousEnsemble {
+            jeu_exterieur_mm: Some(6.0),
+            jeu_battement_mm: Some(2.5),
+            largeur_lame_visible_mm: Some(120.0),
+            humidite_pct: Some(17.0),
+            ..Default::default()
+        });
+        v.push(SousEnsemble {
+            type_volet: TypeVolet::SimpleCle,
+            largeur_lame_visible_mm: Some(5.0),
+            humidite_pct: Some(8.0),
+            ..Default::default()
+        });
+        // grande longueur (épaisseur brute + 5 mm), hauteur au-dessus du seuil des gonds
+        v.push(SousEnsemble { hauteur_mm: 2600.0, epaisseur_mm: 55.0, ..Default::default() });
+        // épaisseur hors table, pointes trop courtes / trop longues
+        v.push(SousEnsemble { epaisseur_mm: 70.0, ..Default::default() });
+        v.push(SousEnsemble { epaisseur_mm: 12.0, ..Default::default() });
+        // cintre plus haut que le tableau
+        v.push(SousEnsemble { avec_cintre: true, hauteur_cintre_mm: 5000.0, ..Default::default() });
+        // erreurs
+        v.push(SousEnsemble { type_volet: TypeVolet::Persienne, ..Default::default() });
+        v.push(SousEnsemble { largeur_mm: 10.0, ..Default::default() });
+        v.push(SousEnsemble { hauteur_mm: 5.0, ..Default::default() });
+        v
+    }
+
+    fn instantane() -> String {
+        let p = Preferences::default();
+        let mut sans_prix = Preferences::default();
+        for b in &mut sans_prix.bois {
+            b.prix_m3 = 0.0;
+        }
+        sans_prix.pointes.clear();
+        let mut out = String::new();
+        for (k, se) in cas_non_regression().iter().enumerate() {
+            let c = calculer(se, &p);
+            out += &format!(
+                "=== cas {k} ===\n{se:?}\n{c:#?}\nachats {:?} vente_fourniture {:?} vente_volet {:?} benefice {:?}\n",
+                c.achats(),
+                c.vente_fourniture(&p),
+                c.vente_volet(&p),
+                c.benefice(&p)
+            );
+        }
+        out += &format!("=== sans prix ni pointes ===\n{:#?}\n", calculer(&SousEnsemble::default(), &sans_prix));
+        out
+    }
+
+    /// Non-régression : la sortie complète de `calculer` (flottants exacts) doit
+    /// rester identique à l'instantané enregistré. Pour le régénérer après un
+    /// changement volontaire des calculs : `VOLETS_MAJ_INSTANTANE=1 cargo test`.
+    #[test]
+    fn non_regression() {
+        let chemin = concat!(env!("CARGO_MANIFEST_DIR"), "/src/instantanes/calculer.txt");
+        let actuel = instantane();
+        if std::env::var_os("VOLETS_MAJ_INSTANTANE").is_some() {
+            std::fs::create_dir_all(std::path::Path::new(chemin).parent().unwrap()).unwrap();
+            std::fs::write(chemin, &actuel).unwrap();
+            return;
+        }
+        let attendu = std::fs::read_to_string(chemin).expect("instantané absent : VOLETS_MAJ_INSTANTANE=1 cargo test");
+        if actuel != attendu {
+            let (n, (a, b)) = actuel
+                .lines()
+                .zip(attendu.lines())
+                .enumerate()
+                .find(|(_, (a, b))| a != b)
+                .unwrap_or((0, ("(longueur différente)", "")));
+            panic!("calculer a changé, ligne {} :\n  obtenu  : {a}\n  attendu : {b}", n + 1);
         }
     }
 
